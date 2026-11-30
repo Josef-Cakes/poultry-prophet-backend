@@ -85,6 +85,10 @@ public class BatchEvent {
     @Column(name = "occurred_at")
     private Instant occurredAt;
 
+    /** Read-only sort key for history pages, including events recorded before occurred_at. */
+    @org.hibernate.annotations.Formula("coalesce(occurred_at, created_at)")
+    private Instant historyTime;
+
     @Column(name = "sale_amount", precision = 14, scale = 2)
     private BigDecimal saleAmount;
 

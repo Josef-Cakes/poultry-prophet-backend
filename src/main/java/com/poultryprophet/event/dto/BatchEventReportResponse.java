@@ -7,6 +7,7 @@ public record BatchEventReportResponse(
         long totalRecords,
         long deathRecords,
         long birdsLost,
+        long missingBirds,
         long healthConcerns,
         long populationMovements,
         long vaccineMedicineRecords,

@@ -14,7 +14,7 @@ import java.util.UUID;
 
 public interface BatchEventRepository extends JpaRepository<BatchEvent, Long>, JpaSpecificationExecutor<BatchEvent> {
 
-    List<BatchEvent> findByBatchIdOrderByEventDateDescCreatedAtDesc(Long batchId, Pageable pageable);
+    List<BatchEvent> findByBatchId(Long batchId, Pageable pageable);
 
     List<BatchEvent> findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
             Long batchId, LocalDate start, LocalDate end);

@@ -768,28 +768,25 @@ public class SelectionReviewService {
             } else {
                 Map<String, List<SelectionReviewPayload.ProductUseItem>> grouped = new LinkedHashMap<>();
                 payload.productUse().forEach(item -> grouped.computeIfAbsent(item.productType() + " · " + item.brandName() + " · " + (item.unit() == null ? "unit" : item.unit()), ignored -> new ArrayList<>()).add(item));
-                grouped.forEach((key, items) -> {
-                    try {
-                        BigDecimal total = items.stream().filter(item -> item.quantity() != null)
-                                .map(SelectionReviewPayload.ProductUseItem::quantity)
-                                .reduce(BigDecimal.ZERO, BigDecimal::add);
-                        boolean complete = items.stream().allMatch(item -> item.quantity() != null);
-                        document.add(new Paragraph(key + ": " + (complete ? total : items.size() + " recorded use(s), quantity incomplete")));
-                    } catch (DocumentException exception) { throw new PdfRenderException(exception); }
-                });
-            }
-            if (payload.finance() != null) {
-                document.add(new Paragraph("\nRecorded batch finance"));
-                if (payload.finance().currencyTotals() == null) {
-                    document.add(new Paragraph("Historical finance totals unavailable: currency was not recorded in this snapshot."));
-                } else {
-                    for (var total : payload.finance().currencyTotals()) {
-                        document.add(new Paragraph(total.currency() + " | Income: " + total.recordedIncome()
-                                + " | Expense: " + total.recordedExpense() + " | Net cash flow: " + total.recordedNetCashFlow()));
+                // Product-use valuations follow the inventory ledger's PHP convention.
+                var finance = payload.finance();
+                boolean hasPhpValuation = finance != null && finance.currencyTotals() != null
+                        && finance.currencyTotals().stream().anyMatch(group -> "PHP".equals(group.currency()));
+                for (var group : grouped.entrySet()) {
+                    var items = group.getValue();
+                    BigDecimal total = items.stream().filter(item -> item.quantity() != null)
+                            .map(SelectionReviewPayload.ProductUseItem::quantity)
+                            .reduce(BigDecimal.ZERO, BigDecimal::add);
+                    boolean complete = items.stream().allMatch(item -> item.quantity() != null);
+                    document.add(new Paragraph(group.getKey() + ": " + (complete ? total : items.size() + " recorded use(s), quantity incomplete")));
+                    if (hasPhpValuation) {
+                        for (var item : items) {
+                            document.add(new Paragraph(pdfProductCost(item)));
+                        }
                     }
                 }
-                document.add(new Paragraph("Recorded cash-flow entries only; this is not accounting profit."));
             }
+            addPdfFinance(document, payload);
             document.add(new Paragraph("\nManager review"));
             document.add(new Paragraph("Status: " + response.reviewStatus() + " | Notes: "
                     + (response.managerNotes() == null ? "None" : response.managerNotes())));
@@ -798,6 +795,62 @@ public class SelectionReviewService {
         } catch (DocumentException | PdfRenderException exception) {
             throw new IllegalStateException("Could not render selection review PDF", exception);
         }
+    }
+
+    private String pdfProductCost(SelectionReviewPayload.ProductUseItem item) {
+        String quantity = item.quantity() == null ? "Quantity unavailable"
+                : item.quantity().stripTrailingZeros().toPlainString() + (item.unit() == null ? "" : " " + item.unit());
+        String rate = pdfAmount("PHP", item.unitCost());
+        String cost = pdfAmount("PHP", item.calculatedCost());
+        if (item.quantity() != null && item.unitCost() != null && item.calculatedCost() != null) {
+            return quantity + " × " + rate + " = " + cost;
+        }
+        return quantity + " | Unit cost: " + rate + " | Use cost: " + cost;
+    }
+
+    private void addPdfFinance(Document document, SelectionReviewPayload payload) throws DocumentException {
+        var finance = payload.finance();
+        document.add(new Paragraph("\nRecorded batch finance"));
+        if (finance == null) {
+            document.add(new Paragraph("Finance was not recorded in this snapshot."));
+            return;
+        }
+        String noCurrency = "Historical finance totals unavailable: currency was not recorded in this snapshot.";
+        if (finance.currencyTotals() == null || finance.currencyTotals().isEmpty()) {
+            document.add(new Paragraph(noCurrency));
+            return;
+        }
+        boolean incompleteUsage = finance.recordsMayBeIncomplete() || finance.unvaluedUsageCount() > 0
+                || payload.productUse().stream().anyMatch(item -> item.quantity() == null || item.calculatedCost() == null);
+        for (var total : finance.currencyTotals()) {
+            String currency = clean(total.currency());
+            if (currency == null) {
+                document.add(new Paragraph(noCurrency));
+                continue;
+            }
+            boolean inventoryPartial = incompleteUsage || total.recordsMayBeIncomplete();
+            boolean batchPartial = inventoryPartial || total.recordedExpense() == null
+                    || total.productsConsumedCost() == null || total.totalRecordedBatchCost() == null;
+            document.add(new Paragraph(currency));
+            document.add(new Paragraph("Cash expense: " + pdfAmount(currency, total.recordedExpense())));
+            document.add(new Paragraph("Inventory-use cost: " + pdfSubtotal(currency, total.productsConsumedCost(), inventoryPartial)));
+            document.add(new Paragraph("Total recorded batch cost: " + pdfSubtotal(currency, total.totalRecordedBatchCost(), batchPartial)));
+            if (batchPartial) {
+                document.add(new Paragraph("Batch cost is partial. Some costs are unavailable in this currency."));
+            }
+            document.add(new Paragraph("Income: " + pdfAmount(currency, total.recordedIncome())
+                    + " | Net cash flow: " + pdfAmount(currency, total.recordedNetCashFlow())));
+        }
+        document.add(new Paragraph("Net cash flow reflects recorded cash entries only."));
+    }
+
+    private String pdfAmount(String currency, BigDecimal value) {
+        return value == null ? "unavailable" : currency + " " + value.stripTrailingZeros().toPlainString();
+    }
+
+    private String pdfSubtotal(String currency, BigDecimal value, boolean partial) {
+        if (value == null || (partial && value.signum() == 0)) return "unavailable";
+        return pdfAmount(currency, value) + (partial ? " (partial)" : "");
     }
 
     private Double round(double value, int scale) {

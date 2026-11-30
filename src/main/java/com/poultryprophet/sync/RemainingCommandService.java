@@ -44,10 +44,13 @@ public class RemainingCommandService {
         ObjectNode payload=mapper.valueToTree(request);
         return execute(request.operationId(),farm,user,"BATCH_EVENT","BATCH",batch,payload,BatchEventResponse.class,()->{
             CreateBatchEventRequest effective=request;
-            if(request.eventDate()==null && envelopeTime!=null) effective=new CreateBatchEventRequest(
-                    envelopeTime.atZone(clock.getZone()).toLocalDate(), request.eventType(), request.title(),request.severityLabel(),
-                    request.affectedCount(),request.details(),request.tags(),request.operationId(),request.populationDelta(),request.sexAllocation(),
-                    request.occurredAt()==null?envelopeTime:request.occurredAt(),request.saleDetails(),request.deathObservation(),request.deathSigns());
+            if (envelopeTime != null && (request.eventDate() == null || request.occurredAt() == null)) {
+                LocalDate date = request.eventDate() != null ? request.eventDate() : envelopeTime.atZone(clock.getZone()).toLocalDate();
+                Instant occurredAt = request.occurredAt() != null ? request.occurredAt() : envelopeTime;
+                effective = new CreateBatchEventRequest(date, request.eventType(), request.title(), request.severityLabel(),
+                        request.affectedCount(), request.details(), request.tags(), request.operationId(), request.populationDelta(),
+                        request.sexAllocation(), occurredAt, request.saleDetails(), request.deathObservation(), request.deathSigns());
+            }
             return events.create(batch,farm,user,effective);
         },BatchEventResponse::id);
     }

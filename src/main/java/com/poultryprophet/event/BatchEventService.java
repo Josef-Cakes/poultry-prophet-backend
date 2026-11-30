@@ -32,6 +32,8 @@ import java.util.stream.Collectors;
 @Service
 public class BatchEventService {
 
+    private static final Sort HISTORY_ORDER = Sort.by(Sort.Direction.DESC, "eventDate", "historyTime", "id");
+
     private final BatchEventRepository eventRepository;
     private final BatchService batchService;
     private final MortalityAccountingService mortalityAccountingService;
@@ -129,10 +131,8 @@ public class BatchEventService {
     @Transactional(readOnly = true)
     public List<BatchEventResponse> recent(Long batchId, Long farmId, int limit) {
         batchService.requireBatch(batchId, farmId);
-        List<BatchEvent> events = eventRepository
-                .findByBatchIdOrderByEventDateDescCreatedAtDesc(batchId,
-                        PageRequest.of(0, QueryLimits.clamp(limit)))
-                .stream().toList();
+        List<BatchEvent> events = eventRepository.findByBatchId(batchId,
+                PageRequest.of(0, QueryLimits.clamp(limit), HISTORY_ORDER));
         Set<Long> hids = events.stream().map(BatchEvent::getHandlerId).collect(Collectors.toSet());
         Map<Long, String> names = userRepository.findAllById(hids).stream()
                 .collect(Collectors.toMap(User::getId, User::getFullName));
@@ -163,8 +163,7 @@ public class BatchEventService {
         Specification<BatchEvent> spec = eventSpecification(batchId, start, end, type, handlerId,
                 concernLevel, populationOnly, search);
         Page<BatchEvent> result = eventRepository.findAll(spec, PageRequest.of(Math.max(0, page),
-                Math.max(1, Math.min(size, 100)), Sort.by(Sort.Order.desc("eventDate"),
-                        Sort.Order.desc("createdAt"), Sort.Order.desc("id"))));
+                Math.max(1, Math.min(size, 100)), HISTORY_ORDER));
         Map<Long, String> names = handlerNames(result.getContent());
         return com.poultryprophet.common.PageResponse.from(result,
                 event -> BatchEventResponse.from(event, names.getOrDefault(event.getHandlerId(), "Unknown")));
@@ -179,6 +178,8 @@ public class BatchEventService {
                 handlerId, concernLevel, populationOnly, search), Sort.by(Sort.Order.asc("eventDate"),
                 Sort.Order.asc("createdAt"), Sort.Order.asc("id")));
         long deaths = events.stream().filter(event -> event.getEventType() != null && event.getEventType().isDeathEvent()).count();
+        long missingBirds = events.stream().filter(event -> event.getEventType() == EventType.MISSING)
+                .mapToLong(BatchEvent::getAffectedCount).sum();
         long birdsLost = events.stream().filter(event -> event.getEventType() != null && event.getEventType().isDeathEvent())
                 .mapToLong(BatchEvent::getAffectedCount).sum();
         long health = events.stream().filter(event -> event.getEventType() == EventType.HEALTH_CONCERN).count();
@@ -196,7 +197,7 @@ public class BatchEventService {
         }
         List<BatchEventReportResponse.CountPoint> overTime = dates.entrySet().stream()
                 .map(entry -> new BatchEventReportResponse.CountPoint(entry.getKey(), entry.getValue())).toList();
-        return new BatchEventReportResponse(events.size(), deaths, birdsLost, health, movements, vaccine,
+        return new BatchEventReportResponse(events.size(), deaths, birdsLost, missingBirds, health, movements, vaccine,
                 overTime, category, concern);
     }
 
