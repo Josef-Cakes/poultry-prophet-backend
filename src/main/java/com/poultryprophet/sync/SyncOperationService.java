@@ -136,8 +136,8 @@ public class SyncOperationService {
             }
             try {
                 SyncOperationResult result = transactionTemplate == null
-                        ? apply(operation, farmId, userId, role)
-                        : transactionTemplate.execute(status -> apply(operation, farmId, userId, role));
+                        ? applyOne(operation, farmId, userId, role)
+                        : transactionTemplate.execute(status -> applyOne(operation, farmId, userId, role));
                 results.add(java.util.Objects.requireNonNull(result));
                 applied++;
             } catch (CommandReceiptsUnavailableException ex) {
@@ -162,7 +162,7 @@ public class SyncOperationService {
         return new SyncOperationsResponse(request.operations().size(), applied, conflicts, rejected, retryable, results);
     }
 
-    private SyncOperationResult apply(SyncOperationRequest operation, Long farmId, Long userId, Role role) {
+    SyncOperationResult applyOne(SyncOperationRequest operation, Long farmId, Long userId, Role role) {
         if (operation.schemaVersion() != 1) {
             throw new BadRequestException("Unsupported offline operation schema version: " + operation.schemaVersion());
         }
@@ -229,7 +229,10 @@ public class SyncOperationService {
                 yield remainingCommands.vaccination(planId,farmId,userId,role,payload,operation.batchId(),operation.occurredAt()).acknowledgement();
             }
             case "VACCINATION_SCHEDULE" -> {
-                requireManager(role);
+                // Match the online schedule endpoints, which allow both farm roles.
+                if (role != Role.MANAGER && role != Role.HANDLER) {
+                    throw new BadRequestException("Only farm managers or handlers can sync vaccination schedules");
+                }
                 yield applyVaccinationSchedule(operation, farmId, userId);
             }
             case "TASK_STATUS" -> {
@@ -250,7 +253,7 @@ public class SyncOperationService {
                             payload.occurredAt() == null ? operation.occurredAt() : payload.occurredAt());
                 }
                 validatePayload(payload, "task status");
-                yield remainingCommands.task(taskId,farmId,userId,role==Role.MANAGER,payload,operation.batchId()).acknowledgement();
+                yield remainingCommands.taskAcknowledgement(taskId,farmId,userId,role==Role.MANAGER,payload,operation.batchId());
             }
             default -> throw new BadRequestException("Unsupported offline operation: " + operation.entityType());
         };
@@ -272,10 +275,12 @@ public class SyncOperationService {
             if (receiptRepository.findById(operation.operationId()).isPresent()) throw new ConflictException(
                     "This legacy schedule receipt cannot verify the original details. Keep the command for manager review.");
             String action = canonical.path("action").asText();
+            if (action.equals("CREATE_AND_ASSIGN") && original.has("replace") && !original.path("replace").isBoolean())
+                throw new BadRequestException("Schedule replacement must be true or false");
+            boolean replacing = action.equals("REPLACE") || (action.equals("CREATE_AND_ASSIGN") && original.path("replace").asBoolean(false));
+            List<VaccinationService.ScheduleItemState> expectedPlan = replacing ? expectedVaccinationPlan(original) : null;
             long programId;
             if (action.equals("CREATE_AND_ASSIGN")) {
-                if (original.has("replace") && !original.path("replace").isBoolean())
-                    throw new BadRequestException("Schedule replacement must be true or false");
                 CreateVaccinationProgramRequest program = objectMapper.convertValue(original.path("program"), CreateVaccinationProgramRequest.class);
                 validatePayload(program, "vaccination program");
                 programId = vaccinationService.createProgram(farmId, userId, program).id();
@@ -287,8 +292,8 @@ public class SyncOperationService {
                 programId = original.path("programId").asLong();
             }
             List<VaccinationPlanItemResponse> saved = action.equals("REPLACE")
-                    ? vaccinationService.replace(operation.batchId(), farmId, userId,
-                        new com.poultryprophet.vaccination.dto.ReplaceVaccinationPlanRequest(programId))
+                    ? vaccinationService.replaceChecked(operation.batchId(), farmId, userId,
+                        new com.poultryprophet.vaccination.dto.ReplaceVaccinationPlanRequest(programId), expectedPlan)
                     : vaccinationService.assign(operation.batchId(), farmId, userId,
                         new com.poultryprophet.vaccination.dto.AssignVaccinationProgramRequest(programId));
             return new SyncOperationResult(operation.operationId(), "APPLIED", saved.isEmpty() ? null : saved.getFirst().id(),
@@ -297,6 +302,22 @@ public class SyncOperationService {
         SyncOperationResult saved = execution.outcome();
         return execution.replayed() ? new SyncOperationResult(operation.operationId(), "ALREADY_APPLIED", saved.serverId(),
                 saved.serverTime(), saved.message(), saved.programId()) : saved;
+    }
+
+    private List<VaccinationService.ScheduleItemState> expectedVaccinationPlan(ObjectNode payload) {
+        var expected = payload.get("expectedPlan");
+        if (expected == null || !expected.isArray()) throw new ConflictException(
+                "This older offline schedule cannot be checked against the current schedule. Ask a manager to review it.");
+        List<VaccinationService.ScheduleItemState> result = new ArrayList<>();
+        for (var item : expected) {
+            var id = item.get("id");
+            var status = item.get("status");
+            if (!item.isObject() || id == null || !id.isIntegralNumber() || !id.canConvertToLong() || id.asLong() <= 0
+                    || status == null || !status.isTextual() || !Set.of("SCHEDULED", "COMPLETED", "SKIPPED").contains(status.asText()))
+                throw new BadRequestException("The saved vaccination schedule snapshot is invalid");
+            result.add(new VaccinationService.ScheduleItemState(id.asLong(), status.asText()));
+        }
+        return result;
     }
 
     private long resourceId(SyncOperationRequest operation,String field) {
@@ -308,7 +329,7 @@ public class SyncOperationService {
 
     private void requireManager(Role role) {
         if (role != Role.MANAGER) {
-            throw new BadRequestException("Only farm managers can sync selection sessions or vaccination schedules");
+            throw new BadRequestException("Only farm managers can sync selection sessions");
         }
     }
 

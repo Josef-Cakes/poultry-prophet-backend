@@ -103,7 +103,7 @@ public class VaccinationService {
 
     @Transactional
     public List<VaccinationPlanItemResponse> assign(Long batchId, Long farmId, Long managerId, AssignVaccinationProgramRequest request) {
-        Batch batch = batchService.requireWritableBatch(batchId, farmId);
+        Batch batch = batchService.requireWritableBatchForUpdate(batchId, farmId);
         VaccinationProgram program = programRepository.findByIdAndFarmId(request.programId(), farmId).orElseThrow(() -> new NotFoundException("Vaccination program not found"));
         List<VaccinationProgramItem> items = programItemRepository.findByProgramIdAndActiveOrderBySequenceNumberAsc(program.getId(), true);
         if (items.isEmpty()) throw new BadRequestException("Add at least one vaccine to this program");
@@ -119,13 +119,38 @@ public class VaccinationService {
     @Transactional
     public List<VaccinationPlanItemResponse> replace(Long batchId, Long farmId, Long managerId,
                                                       ReplaceVaccinationPlanRequest request) {
-        Batch batch = batchService.requireWritableBatch(batchId, farmId);
+        return replaceInternal(batchId, farmId, managerId, request, null);
+    }
+
+    public record ScheduleItemState(long id, String status) {}
+
+    /** Replace only the schedule the offline user actually saw. */
+    @Transactional
+    public List<VaccinationPlanItemResponse> replaceChecked(Long batchId, Long farmId, Long userId,
+            ReplaceVaccinationPlanRequest request, List<ScheduleItemState> expected) {
+        return replaceInternal(batchId, farmId, userId, request, Objects.requireNonNull(expected));
+    }
+
+    private List<VaccinationPlanItemResponse> replaceInternal(Long batchId, Long farmId, Long managerId,
+            ReplaceVaccinationPlanRequest request, List<ScheduleItemState> expected) {
+        Batch batch = batchService.requireWritableBatchForUpdate(batchId, farmId);
         VaccinationProgram program = programRepository.findByIdAndFarmId(request.programId(), farmId)
                 .orElseThrow(() -> new NotFoundException("Vaccination program not found"));
         List<VaccinationProgramItem> items = programItemRepository.findByProgramIdAndActiveOrderBySequenceNumberAsc(program.getId(), true);
         if (items.isEmpty()) throw new BadRequestException("Add at least one vaccine to this program");
 
-        List<BatchVaccinationPlanItem> existing = planRepository.findByBatchIdAndFarmIdOrderByDueDateAsc(batchId, farmId);
+        List<BatchVaccinationPlanItem> existing = planRepository.findBatchPlanForUpdate(batchId, farmId);
+        if (expected != null) {
+            Map<Long, String> current = new HashMap<>();
+            for (BatchVaccinationPlanItem item : existing) {
+                if (!"CANCELLED".equals(item.getStatus())) current.put(item.getId(), item.getStatus());
+            }
+            Map<Long, String> original = new HashMap<>();
+            for (ScheduleItemState item : expected) {
+                if (original.put(item.id(), item.status()) != null) throw new BadRequestException("Duplicate vaccination plan item in the saved schedule");
+            }
+            if (!current.equals(original)) throw new ConflictException("The vaccination schedule changed after this record was saved. Ask a manager to review it.");
+        }
         for (BatchVaccinationPlanItem item : existing) {
             boolean openItem = !"COMPLETED".equals(item.getStatus()) && !"CANCELLED".equals(item.getStatus());
             if (openItem) {
@@ -133,7 +158,7 @@ public class VaccinationService {
                 item.setSkippedReason("Schedule replaced by manager");
                 planRepository.save(item);
                 if (item.getTaskId() != null) {
-                    taskRepository.findByIdAndFarmId(item.getTaskId(), farmId).ifPresent(task -> {
+                    taskRepository.findByIdAndFarmIdForUpdate(item.getTaskId(), farmId).filter(task -> task.getDeletedAt() == null).ifPresent(task -> {
                         if (task.getStatus() != TaskStatus.COMPLETED && task.getStatus() != TaskStatus.CANCELLED) {
                             task.setStatus(TaskStatus.CANCELLED);
                             task.setCompletionNote("Vaccination schedule replaced");
@@ -198,7 +223,7 @@ public class VaccinationService {
         FarmInputLogResponse savedInput = inputService.create(farmId, userId, role, input);
         Instant appliedAt = request.recordedAt() == null ? Instant.now() : request.recordedAt();
         plan.setStatus("COMPLETED"); plan.setCompletedInputLogId(savedInput.id()); plan.setCompletedBy(userId); plan.setCompletedAt(appliedAt); plan.setCompletionOperationId(operationId);
-        if (plan.getTaskId() != null) taskRepository.findByIdAndFarmId(plan.getTaskId(), farmId).ifPresent(task -> { task.setStatus(TaskStatus.COMPLETED); task.setCompletedAt(Instant.now()); task.setCompletedBy(userId); task.setCompletionNote("Vaccination recorded"); task.setUpdatedAt(Instant.now()); taskRepository.save(task); });
+        if (plan.getTaskId() != null) taskRepository.findByIdAndFarmIdForUpdate(plan.getTaskId(), farmId).filter(task -> task.getDeletedAt() == null).ifPresent(task -> { task.setStatus(TaskStatus.COMPLETED); task.setCompletedAt(Instant.now()); task.setCompletedBy(userId); task.setCompletionNote("Vaccination recorded"); task.setUpdatedAt(Instant.now()); taskRepository.save(task); });
         return VaccinationPlanItemResponse.from(planRepository.save(plan), LocalDate.now(FARM_ZONE));
     }
 
@@ -208,7 +233,7 @@ public class VaccinationService {
         batchService.requireWritableBatch(plan.getBatchId(), farmId);
         if ("COMPLETED".equals(plan.getStatus())) throw new ConflictException("Completed vaccination cannot be skipped");
         plan.setStatus("SKIPPED"); plan.setSkippedReason(request.reason().trim());
-        if (plan.getTaskId() != null) taskRepository.findByIdAndFarmId(plan.getTaskId(), farmId).ifPresent(task -> { task.setStatus(TaskStatus.CANCELLED); task.setCompletionNote("Skipped: " + request.reason().trim()); task.setUpdatedAt(Instant.now()); taskRepository.save(task); });
+        if (plan.getTaskId() != null) taskRepository.findByIdAndFarmIdForUpdate(plan.getTaskId(), farmId).filter(task -> task.getDeletedAt() == null).ifPresent(task -> { task.setStatus(TaskStatus.CANCELLED); task.setCompletionNote("Skipped: " + request.reason().trim()); task.setUpdatedAt(Instant.now()); taskRepository.save(task); });
         return VaccinationPlanItemResponse.from(planRepository.save(plan), LocalDate.now(FARM_ZONE));
     }
 

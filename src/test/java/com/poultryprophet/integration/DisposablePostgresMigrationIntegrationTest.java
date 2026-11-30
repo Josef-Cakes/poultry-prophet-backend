@@ -14,7 +14,7 @@ import static org.assertj.core.api.Assertions.assertThat;
         matches = "jdbc:postgresql://127\\.0\\.0\\.1:25432/poultry_prophet_validation")
 class DisposablePostgresMigrationIntegrationTest {
     @Test
-    void explicitBaselineAppliesReviewedMigrationsOnce() throws Exception {
+    void explicitBaselineAppliesReviewedMigrationsThroughV34Once() throws Exception {
         String url = System.getenv("POULTRY_DISPOSABLE_DB_URL");
         String schema = "migration_check_" + UUID.randomUUID().toString().replace("-", "");
         try (var connection = DriverManager.getConnection(url, "poultry_validation", "local-disposable-only");
@@ -30,11 +30,15 @@ class DisposablePostgresMigrationIntegrationTest {
         }
         Flyway flyway = Flyway.configure().dataSource(url, "poultry_validation", "local-disposable-only")
                 .schemas(schema).defaultSchema(schema).baselineVersion("25")
+                // This synthetic-schema test covers V26-V34. V35 explicitly
+                // targets public.handler_task and must use its own database.
+                .target("34")
                 .locations("classpath:db/reviewed-migration").cleanDisabled(true).load();
         flyway.baseline();
         assertThat(flyway.migrate().migrationsExecuted).isEqualTo(9);
         assertThat(flyway.migrate().migrationsExecuted).isZero();
         flyway.validate();
+        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("34");
         try (var connection = DriverManager.getConnection(url, "poultry_validation", "local-disposable-only");
              var statement = connection.createStatement();
              var result = statement.executeQuery("SELECT relrowsecurity FROM pg_class WHERE oid='" + schema + ".app_user'::regclass")) {

@@ -6,6 +6,7 @@ import com.poultryprophet.user.User;
 import com.poultryprophet.user.UserRepository;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.annotation.Propagation;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -79,6 +80,32 @@ public class RefreshTokenService {
         tokenRepository.save(stored);
         IssuedToken replacement = issue(user);
         return new Rotation(user, replacement.rawToken(), replacement.expiresAt());
+    }
+
+    /**
+     * Validate a background command's cookie without rotating it. The caller
+     * must keep this transaction open through the command commit, so logout,
+     * credential rotation and a concurrent account change serialize with it.
+     */
+    @Transactional(propagation = Propagation.MANDATORY)
+    public User requireActiveBackgroundOwner(String rawToken, Long expectedUserId, Long expectedFarmId) {
+        String tokenHash = hash(rawToken);
+        AuthRefreshToken candidate = tokenRepository.findByTokenHash(tokenHash)
+                .orElseThrow(() -> new BadRequestException("Sign in again to sync records."));
+        if (!java.util.Objects.equals(candidate.getUserId(), expectedUserId) || expectedFarmId == null) {
+            throw new BadRequestException("Sign in again to sync records.");
+        }
+        User user = userRepository.findByIdForUpdate(candidate.getUserId())
+                .orElseThrow(() -> new BadRequestException("Sign in again to sync records."));
+        AuthRefreshToken stored = tokenRepository.findByTokenHashForUpdate(tokenHash)
+                .orElseThrow(() -> new BadRequestException("Sign in again to sync records."));
+        if (!java.util.Objects.equals(stored.getUserId(), expectedUserId)
+                || !java.util.Objects.equals(user.getFarmId(), expectedFarmId)
+                || stored.getRevokedAt() != null || stored.getExpiresAt() == null
+                || !stored.getExpiresAt().isAfter(Instant.now())) {
+            throw new BadRequestException("Sign in again to sync records.");
+        }
+        return user;
     }
 
     @Transactional

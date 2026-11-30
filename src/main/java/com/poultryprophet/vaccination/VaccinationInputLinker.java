@@ -44,7 +44,7 @@ public class VaccinationInputLinker {
 
         if (match.getTaskId() != null) {
             taskRepository.findByIdAndFarmId(match.getTaskId(), input.getFarmId()).ifPresent(task -> {
-                if (task.getStatus() != TaskStatus.CANCELLED) {
+                if (task.getDeletedAt() == null && task.getStatus() != TaskStatus.CANCELLED) {
                     task.setStatus(TaskStatus.COMPLETED);
                     task.setCompletedBy(input.getRecordedBy());
                     task.setCompletedAt(completedAt);

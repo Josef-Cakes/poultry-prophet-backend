@@ -108,6 +108,8 @@ class DisposableExpenseCorrectionMigrationIntegrationTest {
     private Flyway flyway(String schema) {
         return Flyway.configure().dataSource(url, "poultry_validation", "local-disposable-only")
                 .schemas(schema).defaultSchema(schema).baselineVersion("33")
+                // V35 intentionally targets public and is not part of this V34 test.
+                .target("34")
                 .locations("classpath:db/reviewed-migration").cleanDisabled(true).load();
     }
 

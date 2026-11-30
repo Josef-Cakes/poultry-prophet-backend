@@ -20,6 +20,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.mockito.Mockito.never;
 
 @ExtendWith(MockitoExtension.class)
 class RefreshTokenServiceTest {
@@ -87,6 +88,38 @@ class RefreshTokenServiceTest {
                 .isInstanceOf(BadRequestException.class)
                 .hasMessageContaining("already been used");
         assertThat(otherSession.getRevokedAt()).isNotNull();
+    }
+
+    @Test
+    void backgroundAuthenticationBindsTheActiveCredentialToTheExpectedFarmAndUser() {
+        RefreshTokenService service = new RefreshTokenService(tokenRepository, userRepository, properties());
+        AuthRefreshToken stored = storedToken(7L, Instant.now().plusSeconds(60));
+        User user = user(7L);
+        user.setFarmId(12L);
+        when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(stored));
+        when(userRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(user));
+        when(tokenRepository.findByTokenHashForUpdate(anyString())).thenReturn(Optional.of(stored));
+
+        assertThat(service.requireActiveBackgroundOwner("known-refresh-token", 7L, 12L)).isSameAs(user);
+        assertThat(stored.getRevokedAt()).isNull();
+        verify(tokenRepository, never()).save(any(AuthRefreshToken.class));
+        assertThatThrownBy(() -> service.requireActiveBackgroundOwner("known-refresh-token", 8L, 12L)).isInstanceOf(BadRequestException.class);
+        assertThatThrownBy(() -> service.requireActiveBackgroundOwner("known-refresh-token", 7L, 13L)).isInstanceOf(BadRequestException.class);
+        stored.revoke(Instant.now());
+        assertThatThrownBy(() -> service.requireActiveBackgroundOwner("known-refresh-token", 7L, 12L)).isInstanceOf(BadRequestException.class);
+    }
+
+    @Test
+    void backgroundAuthenticationRejectsExpiredCredentials() {
+        RefreshTokenService service = new RefreshTokenService(tokenRepository, userRepository, properties());
+        AuthRefreshToken stored = storedToken(7L, Instant.now().minusSeconds(1));
+        User user = user(7L);
+        user.setFarmId(12L);
+        when(tokenRepository.findByTokenHash(anyString())).thenReturn(Optional.of(stored));
+        when(userRepository.findByIdForUpdate(7L)).thenReturn(Optional.of(user));
+        when(tokenRepository.findByTokenHashForUpdate(anyString())).thenReturn(Optional.of(stored));
+        assertThatThrownBy(() -> service.requireActiveBackgroundOwner("expired-token", 7L, 12L)).isInstanceOf(BadRequestException.class);
+        verify(tokenRepository, never()).save(any(AuthRefreshToken.class));
     }
 
     private static SecurityProperties properties() {
