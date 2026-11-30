@@ -77,6 +77,15 @@ explicit reviewed server-only privilege/RLS arrangement and transaction rehearsa
 never grant anon/authenticated access as a shortcut. See the Supabase guidance on
 [row-level security](https://supabase.com/docs/guides/database/postgres/row-level-security).
 
+### Server sync history
+
+`GET /api/sync/v2/history?limit=40` returns the authenticated user's recent scoped outcomes from
+`offline_sync_history`. The endpoint is intentionally user- and farm-scoped, and it returns only
+the compact operation metadata needed by the client's activity dialog. `APPLIED` and
+`ALREADY_APPLIED` results are stored as `SYNCED`; retryable results remain `PENDING`; conflicts,
+validation failures, and other terminal results are `FAILED`. If V37 has not been applied yet,
+the endpoint returns an empty list and the frontend continues using its local outbox history.
+
 ## Client behavior and remaining work
 
 Events, inputs, selection creates/updates, sex composition, task statuses, vaccination records

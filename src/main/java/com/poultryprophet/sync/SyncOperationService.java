@@ -72,6 +72,27 @@ public class SyncOperationService {
     private final com.poultryprophet.selectionsession.SelectionSessionCommandService selectionCommands;
     private final CommandReceiptService commandReceipts;
     private final RemainingCommandService remainingCommands;
+    private final SyncHistoryService syncHistory;
+
+    public SyncOperationService(ObjectMapper objectMapper, BatchEventService eventService,
+                                FarmInputService inputService, BatchEventRepository eventRepository,
+                                FarmInputLogRepository inputRepository,
+                                SelectionSessionService selectionSessionService,
+                                BatchSelectionSessionRepository selectionSessionRepository,
+                                Validator validator,
+                                BatchSexCompositionService sexCompositionService,
+                                VaccinationService vaccinationService,
+                                TaskService taskService,
+                                OfflineSyncReceiptRepository receiptRepository,
+                                Clock clock, PlatformTransactionManager transactionManager,
+                                DailyRecordService dailyRecordService, JdbcTemplate jdbcTemplate,
+                                com.poultryprophet.selectionsession.SelectionSessionCommandService selectionCommands,
+                                CommandReceiptService commandReceipts, RemainingCommandService remainingCommands) {
+        this(objectMapper, eventService, inputService, eventRepository, inputRepository,
+                selectionSessionService, selectionSessionRepository, validator, sexCompositionService,
+                vaccinationService, taskService, receiptRepository, clock, transactionManager,
+                dailyRecordService, jdbcTemplate, selectionCommands, commandReceipts, remainingCommands, null);
+    }
 
     @Autowired
     public SyncOperationService(ObjectMapper objectMapper, BatchEventService eventService,
@@ -87,7 +108,8 @@ public class SyncOperationService {
                                 Clock clock, PlatformTransactionManager transactionManager,
                                 DailyRecordService dailyRecordService, JdbcTemplate jdbcTemplate,
                                 com.poultryprophet.selectionsession.SelectionSessionCommandService selectionCommands,
-                                CommandReceiptService commandReceipts, RemainingCommandService remainingCommands) {
+                                CommandReceiptService commandReceipts, RemainingCommandService remainingCommands,
+                                SyncHistoryService syncHistory) {
         this.objectMapper = objectMapper;
         this.eventService = eventService;
         this.inputService = inputService;
@@ -107,6 +129,7 @@ public class SyncOperationService {
         this.selectionCommands = selectionCommands;
         this.commandReceipts = commandReceipts;
         this.remainingCommands = remainingCommands;
+        this.syncHistory = syncHistory;
     }
 
     /** Compatibility constructor for focused sync tests that do not exercise sex or vaccination replay. */
@@ -130,7 +153,9 @@ public class SyncOperationService {
         Set<Long> blockedBatches = new java.util.HashSet<>();
         for (SyncOperationRequest operation : request.operations()) {
             if (blockedBatches.contains(operation.batchId())) {
-                results.add(SyncOperationResult.retryable(operation.operationId(), "An earlier record for this batch needs attention first."));
+                SyncOperationResult result = SyncOperationResult.retryable(operation.operationId(), "An earlier record for this batch needs attention first.");
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 retryable++;
                 continue;
             }
@@ -138,28 +163,42 @@ public class SyncOperationService {
                 SyncOperationResult result = transactionTemplate == null
                         ? applyOne(operation, farmId, userId, role)
                         : transactionTemplate.execute(status -> applyOne(operation, farmId, userId, role));
-                results.add(java.util.Objects.requireNonNull(result));
+                result = java.util.Objects.requireNonNull(result);
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 applied++;
             } catch (CommandReceiptsUnavailableException ex) {
                 blockedBatches.add(operation.batchId());
-                results.add(SyncOperationResult.retryable(operation.operationId(), ex.getMessage()));
+                SyncOperationResult result = SyncOperationResult.retryable(operation.operationId(), ex.getMessage());
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 retryable++;
             } catch (ConflictException ex) {
                 blockedBatches.add(operation.batchId());
-                results.add(SyncOperationResult.conflict(operation.operationId(), ex.getMessage()));
+                SyncOperationResult result = SyncOperationResult.conflict(operation.operationId(), ex.getMessage());
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 conflicts++;
             } catch (BadRequestException | NotFoundException ex) {
                 blockedBatches.add(operation.batchId());
-                results.add(SyncOperationResult.rejected(operation.operationId(), ex.getMessage()));
+                SyncOperationResult result = SyncOperationResult.rejected(operation.operationId(), ex.getMessage());
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 rejected++;
             } catch (RuntimeException ex) {
                 blockedBatches.add(operation.batchId());
-                results.add(SyncOperationResult.retryable(operation.operationId(),
-                        "The server could not finish this record yet."));
+                SyncOperationResult result = SyncOperationResult.retryable(operation.operationId(),
+                        "The server could not finish this record yet.");
+                recordHistory(operation, farmId, userId, result);
+                results.add(result);
                 retryable++;
             }
         }
         return new SyncOperationsResponse(request.operations().size(), applied, conflicts, rejected, retryable, results);
+    }
+
+    private void recordHistory(SyncOperationRequest operation, Long farmId, Long userId, SyncOperationResult result) {
+        if (syncHistory != null) syncHistory.record(operation, farmId, userId, result);
     }
 
     SyncOperationResult applyOne(SyncOperationRequest operation, Long farmId, Long userId, Role role) {

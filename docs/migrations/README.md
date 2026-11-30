@@ -27,7 +27,7 @@ discrepancies.
 ## Reviewed track and version 15
 
 Flyway dependencies are installed, but its configured location is only
-`classpath:db/reviewed-migration`, which contains V26–V36: credential versions, daily receipts, report-linked
+`classpath:db/reviewed-migration`, which contains V26–V37: credential versions, daily receipts, report-linked
 selection sessions, derby dates, transfer population safeguards, unique open review
 follow-ups, shared command receipts, backend-only application table access, expense-correction
 links, task-removal metadata, and nullable optional measurements. Each target's actual migration
@@ -172,6 +172,15 @@ copy. Verify history, schema, data and startup, plus a second no-op migrate. Pau
 preserve offline device queues during an owner-approved production maintenance window. After
 an explicitly approved migration, verify schema and history before deploying the matching
 backend, then the frontend. Never infer a live migration or deployment from a local rehearsal.
+
+### V37 offline sync history
+
+V37 adds the backend-only `offline_sync_history` table used by `GET /api/sync/v2/history`.
+It stores compact, farm- and user-scoped operation outcomes for the activity dialog without
+exposing command payloads to browser database roles. The matching backend remains compatible
+with deployments before V37: it falls back to local history until the reviewed migration is
+applied. Rehearse V37 on a disposable restored copy, verify RLS and backend-role privileges,
+then apply it only through the reviewed migration process after backup and approval.
 
 Keep the additive receipt tables and records when reverting application binaries.
 Do not revert to an older write path that ignores receipts. If recovery requires
