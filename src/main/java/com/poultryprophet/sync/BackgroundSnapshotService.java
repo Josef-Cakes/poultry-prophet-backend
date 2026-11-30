@@ -1,5 +1,6 @@
 package com.poultryprophet.sync;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.poultryprophet.auth.RefreshTokenService;
 import com.poultryprophet.common.BadRequestException;
 import com.poultryprophet.dashboard.dto.BatchOverviewResponse;
@@ -31,6 +32,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.LongFunction;
 
 /** Produces one consistent, role-scoped working set after command acknowledgement. */
 @Service
@@ -56,22 +58,28 @@ public class BackgroundSnapshotService {
     public record Descriptor(@NotNull @Min(0) Long batchId, @NotNull UUID operationId,
                              @NotBlank String entityType, Long serverId) {}
     public record Snapshot(OfflineBootstrapResponse workingSet, Map<Long, SelectionReviewPayload> reviews,
-                           Map<Long, List<SelectionSessionResponse>> sessions, List<Long> deletedTaskIds) {}
+                           Map<Long, List<SelectionSessionResponse>> sessions, List<Long> deletedTaskIds,
+                           @JsonInclude(JsonInclude.Include.NON_NULL) List<Long> scopedBatchIds) {}
 
     @Transactional(isolation = Isolation.REPEATABLE_READ)
     public Snapshot load(String credential, Long userId, Long farmId, Descriptor descriptor) {
         User user;
         try { user = tokens.requireActiveBackgroundOwner(credential, userId, farmId); }
         catch (BadRequestException ex) { throw new BadCredentialsException("Sign in again to sync records."); }
-        return assemble(user, List.of(descriptor));
+        return assemble(user, List.of(descriptor), false);
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Snapshot forUser(User user, List<Descriptor> descriptors) {
-        return assemble(user, descriptors);
+        return assemble(user, descriptors, false);
     }
 
-    private Snapshot assemble(User user, List<Descriptor> descriptors) {
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    public Snapshot forUser(User user, List<Descriptor> descriptors, boolean scoped) {
+        return assemble(user, descriptors, scoped);
+    }
+
+    private Snapshot assemble(User user, List<Descriptor> descriptors, boolean scoped) {
         if (user == null || user.getId() == null || user.getFarmId() == null || descriptors == null || descriptors.isEmpty() || descriptors.size() > 25)
             throw new BadRequestException("Invalid snapshot request.");
         for (var descriptor : descriptors) {
@@ -80,13 +88,20 @@ public class BackgroundSnapshotService {
                 throw new BadRequestException("Invalid snapshot request.");
         }
         Long farmId = user.getFarmId(); boolean manager = user.getRole() == Role.MANAGER;
-        var data = bootstrap.bootstrap(new CustomUserDetails(user));
+        var principal = new CustomUserDetails(user);
+        var reviewMap = new LinkedHashMap<Long, SelectionReviewPayload>();
+        LongFunction<SelectionReviewPayload> reviewForBatch = batchId -> reviewMap.computeIfAbsent(batchId,
+                key -> reviews.preview(key, farmId, null, null, null, manager));
+        List<Long> scopedBatchIds = scoped
+                ? descriptors.stream().map(Descriptor::batchId).filter(batchId -> batchId > 0).distinct().toList()
+                : null;
+        var data = scoped ? bootstrap.bootstrapForBatches(principal, scopedBatchIds, reviewForBatch)
+                : bootstrap.bootstrap(principal);
         var eventMap = new LinkedHashMap<Long, List<BatchEventResponse>>(data.events());
         var inputMap = new LinkedHashMap<Long, List<FarmInputLogResponse>>(data.inputs());
         var overviewMap = new LinkedHashMap<Long, BatchOverviewResponse>(data.overviews());
         var taskList = new ArrayList<TaskResponse>(data.tasks());
         var deletedTaskIds = new java.util.LinkedHashSet<Long>();
-        var reviewMap = new LinkedHashMap<Long, SelectionReviewPayload>();
         var sessionMap = new LinkedHashMap<Long, List<SelectionSessionResponse>>();
         for (var descriptor : descriptors) {
             Long batchId = descriptor.batchId(); UUID operationId = descriptor.operationId(); String entityType = descriptor.entityType();
@@ -122,7 +137,7 @@ public class BackgroundSnapshotService {
                 }
             }
             if (batchId > 0 && data.batches().stream().anyMatch(batch -> batch.id().equals(batchId))) {
-                reviewMap.computeIfAbsent(batchId, key -> reviews.preview(key, farmId, null, null, null, manager));
+                reviewForBatch.apply(batchId);
             }
             if ("SELECTION_SESSION".equals(entityType) || "SELECTION_SESSION_UPDATE".equals(entityType)) {
                 if (!manager) throw new BadCredentialsException("Manager access is required.");
@@ -131,6 +146,6 @@ public class BackgroundSnapshotService {
         }
         data = new OfflineBootstrapResponse(data.farmId(), data.userId(), data.role(), data.generatedAt(), data.batches(), data.dashboard(),
                 data.products(), List.copyOf(taskList), data.vaccinationPlans(), overviewMap, eventMap, inputMap);
-        return new Snapshot(data, reviewMap, sessionMap, List.copyOf(deletedTaskIds));
+        return new Snapshot(data, reviewMap, sessionMap, List.copyOf(deletedTaskIds), scopedBatchIds);
     }
 }

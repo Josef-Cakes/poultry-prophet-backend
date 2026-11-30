@@ -17,11 +17,11 @@ import org.springframework.web.bind.annotation.RestController;
 public class OfflineReconciliationController {
     private final BackgroundSnapshotService snapshots;
     public OfflineReconciliationController(BackgroundSnapshotService snapshots) { this.snapshots = snapshots; }
-    public record Request(@NotEmpty @Size(max = 25) List<@Valid Descriptor> operations) {}
+    public record Request(@NotEmpty @Size(max = 25) List<@Valid Descriptor> operations, boolean scoped) {}
 
     @PostMapping("/reconcile-snapshot")
     public BackgroundSnapshotService.Snapshot snapshot(@Valid @RequestBody Request request,
                                                         @AuthenticationPrincipal CustomUserDetails principal) {
-        return snapshots.forUser(principal.getUser(), request.operations());
+        return snapshots.forUser(principal.getUser(), request.operations(), request.scoped());
     }
 }

@@ -3,6 +3,7 @@ package com.poultryprophet.dashboard;
 import com.poultryprophet.alert.Alert;
 import com.poultryprophet.alert.AlertRepository;
 import com.poultryprophet.alert.Severity;
+import com.poultryprophet.alert.dto.AlertResponse;
 import com.poultryprophet.batch.Batch;
 import com.poultryprophet.batch.BatchRepository;
 import com.poultryprophet.batch.BatchService;
@@ -11,6 +12,7 @@ import com.poultryprophet.batch.dto.BatchResponse;
 import com.poultryprophet.dashboard.dto.BatchDashboardResponse;
 import com.poultryprophet.dashboard.dto.BatchFinanceSnapshot;
 import com.poultryprophet.dashboard.dto.BatchDashboardSummary;
+import com.poultryprophet.dashboard.dto.BatchOverviewResponse;
 import com.poultryprophet.selectionreview.SelectionReviewPayload;
 import com.poultryprophet.selectionreview.SelectionReviewService;
 import com.poultryprophet.user.Role;
@@ -59,8 +61,26 @@ public class DashboardService {
         LocalDate periodStart = batch.getHatchDate().isAfter(today) ? today : batch.getHatchDate();
         SelectionReviewPayload payload = selectionReviewService.preview(
                 batch.getId(), farmId, periodStart, today, today, includeFinance);
-        SelectionReviewPayload.PopulationSummary population = payload.population();
         BatchResponse batchResponse = batchService.responseFor(batch);
+        List<Severity> activeSeverities = alertRepository
+                .findByBatchIdAndAcknowledgedAtIsNullOrderByCreatedAtDesc(batch.getId())
+                .stream()
+                .filter(alert -> alert.getIndicatorType() == null
+                        || !List.of("BHI", "BSI", "WFR", "CRS").contains(alert.getIndicatorType()))
+                .map(Alert::getSeverity)
+                .toList();
+        return summarize(batchResponse, payload, activeSeverities, today);
+    }
+
+    /** Derive the same dashboard summary from data already read for a scoped snapshot. */
+    public BatchDashboardResponse fromOverview(BatchOverviewResponse overview, SelectionReviewPayload payload) {
+        return summarize(overview.batch(), payload, overview.activeAlerts().stream().map(AlertResponse::severity).toList(),
+                payload.asOfDate());
+    }
+
+    private BatchDashboardResponse summarize(BatchResponse batch, SelectionReviewPayload payload,
+                                             List<Severity> activeSeverities, LocalDate asOfDate) {
+        SelectionReviewPayload.PopulationSummary population = payload.population();
         long otherChanges = population.predation()
                 + population.missing()
                 + population.returned()
@@ -69,16 +89,7 @@ public class DashboardService {
                 + population.sales()
                 + population.culling()
                 + population.countCorrections();
-
-        List<Alert> activeAlerts = alertRepository
-                .findByBatchIdAndAcknowledgedAtIsNullOrderByCreatedAtDesc(batch.getId())
-                .stream()
-                .filter(alert -> alert.getIndicatorType() == null
-                        || !List.of("BHI", "BSI", "WFR", "CRS").contains(alert.getIndicatorType()))
-                .toList();
-
-        Severity highestSeverity = activeAlerts.stream()
-                .map(Alert::getSeverity)
+        Severity highestSeverity = activeSeverities.stream()
                 .filter(value -> value != null)
                 .max(Comparator.comparingInt(this::severityRank))
                 .orElse(null);
@@ -89,11 +100,11 @@ public class DashboardService {
                 population.totalDeaths(),
                 otherChanges,
                 payload.healthEvents().size(),
-                activeAlerts.size(),
+                activeSeverities.size(),
                 highestSeverity,
                 payload.batch().lastRecordedEventDate(),
-                financeSnapshot(payload.finance(), today));
-        return new BatchDashboardResponse(batchResponse, summary);
+                financeSnapshot(payload.finance(), asOfDate));
+        return new BatchDashboardResponse(batch, summary);
     }
 
     private BatchFinanceSnapshot financeSnapshot(SelectionReviewPayload.FinanceSummary finance, LocalDate asOfDate) {

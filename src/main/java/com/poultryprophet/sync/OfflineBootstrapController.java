@@ -1,7 +1,9 @@
 package com.poultryprophet.sync;
 
 import com.poultryprophet.batch.BatchService;
+import com.poultryprophet.batch.BatchStatus;
 import com.poultryprophet.batch.dto.BatchResponse;
+import com.poultryprophet.common.NotFoundException;
 import com.poultryprophet.dashboard.DashboardService;
 import com.poultryprophet.dashboard.dto.BatchDashboardResponse;
 import com.poultryprophet.dashboard.OverviewService;
@@ -13,6 +15,7 @@ import com.poultryprophet.input.dto.FarmInputLogResponse;
 import com.poultryprophet.inventory.InventoryService;
 import com.poultryprophet.inventory.dto.FarmProductResponse;
 import com.poultryprophet.security.CustomUserDetails;
+import com.poultryprophet.selectionreview.SelectionReviewPayload;
 import com.poultryprophet.task.TaskService;
 import com.poultryprophet.task.dto.TaskResponse;
 import com.poultryprophet.vaccination.VaccinationService;
@@ -23,9 +26,11 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.LongFunction;
 
 @RestController
 @RequestMapping("/api/offline")
@@ -57,13 +62,37 @@ public class OfflineBootstrapController {
     public OfflineBootstrapResponse bootstrap(@AuthenticationPrincipal CustomUserDetails principal) {
         Long farmId = principal.getFarmId();
         List<BatchResponse> batches = batchService.listForFarm(farmId, false);
+        return workingSet(principal, batches, new LinkedHashMap<>(), null);
+    }
+
+    OfflineBootstrapResponse bootstrapForBatches(CustomUserDetails principal, List<Long> batchIds,
+                                                  LongFunction<SelectionReviewPayload> reviewForBatch) {
+        var batches = new ArrayList<BatchResponse>();
+        var dashboard = new ArrayList<BatchDashboardResponse>();
+        var overviews = new LinkedHashMap<Long, BatchOverviewResponse>();
+        for (Long batchId : batchIds) {
+            // The overview performs the farm-scoped batch lookup.
+            var overview = overviewService.getOverview(batchId, principal.getFarmId());
+            if (overview.batch().status() == BatchStatus.ARCHIVED) {
+                throw new NotFoundException("Active batch " + batchId + " not found");
+            }
+            batches.add(overview.batch());
+            overviews.put(batchId, overview);
+            dashboard.add(dashboardService.fromOverview(overview, reviewForBatch.apply(batchId)));
+        }
+        return workingSet(principal, batches, overviews, dashboard);
+    }
+
+    private OfflineBootstrapResponse workingSet(CustomUserDetails principal, List<BatchResponse> batches,
+                                                 Map<Long, BatchOverviewResponse> overviews,
+                                                 List<BatchDashboardResponse> scopedDashboard) {
+        Long farmId = principal.getFarmId();
         Map<Long, List<VaccinationPlanItemResponse>> plans = new LinkedHashMap<>();
-        Map<Long, BatchOverviewResponse> overviews = new LinkedHashMap<>();
         Map<Long, List<BatchEventResponse>> events = new LinkedHashMap<>();
         Map<Long, List<FarmInputLogResponse>> inputs = new LinkedHashMap<>();
         for (BatchResponse batch : batches) {
             plans.put(batch.id(), vaccinationService.plan(batch.id(), farmId));
-            overviews.put(batch.id(), overviewService.getOverview(batch.id(), farmId));
+            overviews.computeIfAbsent(batch.id(), batchId -> overviewService.getOverview(batchId, farmId));
             events.put(batch.id(), eventService.recent(batch.id(), farmId, 100).stream()
                     .map(event -> event.forRole(principal.getUser().getRole())).toList());
             // Field recording needs recent context, not the complete historical
@@ -75,7 +104,8 @@ public class OfflineBootstrapController {
         List<TaskResponse> tasks = taskService.offlineTasks(farmId, principal.getId(), manager);
         List<FarmProductResponse> products = inventoryService.listProducts(farmId, false).stream()
                 .map(product -> product.forRole(principal.getUser().getRole())).toList();
-        List<BatchDashboardResponse> dashboard = dashboardService.listForFarm(farmId, principal.getUser().getRole());
+        List<BatchDashboardResponse> dashboard = scopedDashboard == null
+                ? dashboardService.listForFarm(farmId, principal.getUser().getRole()) : scopedDashboard;
         return new OfflineBootstrapResponse(farmId, principal.getId(), principal.getUser().getRole().name(),
                 Instant.now(), batches, dashboard, products, tasks, plans, overviews, events, inputs);
     }
