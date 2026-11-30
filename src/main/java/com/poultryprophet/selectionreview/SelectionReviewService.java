@@ -293,7 +293,7 @@ public class SelectionReviewService {
                 .map(value -> new SelectionReviewPayload.HealthEventItem(
                         value.getId(), value.getEventDate(), value.getEventType().name(), value.getTitle(),
                         value.getSeverityLabel(), value.getAffectedCount(), value.getDetails(), value.getTags(),
-                        value.getHandlerId()))
+                        value.getHandlerId(), value.getOccurredAt() != null ? value.getOccurredAt() : value.getCreatedAt()))
                 .toList();
 
         List<SelectionReviewPayload.ProductUseItem> productUse = products.stream()

@@ -75,7 +75,8 @@ public record SelectionReviewPayload(
             int affectedCount,
             String details,
             String tags,
-            Long recordedBy
+            Long recordedBy,
+            Instant occurredAt
     ) {}
 
     public record ProductUseItem(

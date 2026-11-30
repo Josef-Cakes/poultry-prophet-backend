@@ -207,9 +207,13 @@ class SelectionReviewServiceTest {
 
         when(batchService.requireBatch(7L, 3L)).thenReturn(batch);
         when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        var observedAt = java.time.Instant.parse("2026-09-10T02:00:00Z");
+        var healthDeath = event(EventType.HEALTH_DEATH, 2, -2);
+        healthDeath.setOccurredAt(observedAt);
+        healthDeath.setCreatedAt(observedAt.plusSeconds(7200));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 7L, LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 20)))
-                .thenReturn(List.of(event(EventType.HEALTH_DEATH, 2, -2),
+                .thenReturn(List.of(healthDeath,
                         event(EventType.CONFIRMED_PREDATION, 3, -3),
                         event(EventType.MISSING, 1, -1),
                         event(EventType.FOUND_RETURNED, 1, 1),
@@ -239,6 +243,7 @@ class SelectionReviewServiceTest {
         assertThat(payload.population().currentPopulation()).isEqualTo(91);
         assertThat(payload.population().reconciliationRequired()).isFalse();
         assertThat(payload.healthEvents()).hasSize(1);
+        assertThat(payload.healthEvents().getFirst().occurredAt()).isEqualTo(observedAt);
         assertThat(payload.finance()).isNull();
         assertThat(payload.dataAvailability()).anyMatch(value -> value.section().equals("Population events")
                 && value.recordCount() == 5);
