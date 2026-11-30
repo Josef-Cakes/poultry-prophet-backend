@@ -199,6 +199,144 @@ class CommandReplayMatrixIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT status FROM batch_selection_session WHERE operation_id=?",String.class,id)).isEqualTo("FINALIZED");
     }
 
+    @Test void unsupportedApiRoutesKeepTheirClientErrorStatus() throws Exception {
+        var f = fixture();
+        var missing = mvc.perform(get("/api/tasks/nonexistent-qa-route").header("Authorization", "Bearer " + f.token))
+                .andReturn().getResponse();
+        assertThat(missing.getStatus()).isEqualTo(404);
+        assertThat(missing.getContentAsString()).doesNotContain("Exception", "StackTrace");
+        var wrongMethod = mvc.perform(put("/api/tasks/summary").header("Authorization", "Bearer " + f.token))
+                .andReturn().getResponse();
+        assertThat(wrongMethod.getStatus()).isEqualTo(405);
+    }
+
+    @Test void acceptedTaskSyncCanBeAcknowledgedAfterTheTaskIsDeleted() throws Exception {
+        var f = fixture();
+        var created = mvc.perform(post("/api/tasks").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("title", "Lost acknowledgement", "batchId", f.batch))))
+                .andReturn().getResponse();
+        assertThat(created.getStatus()).isEqualTo(201);
+        long task = mapper.readTree(created.getContentAsString()).path("id").asLong();
+        UUID id = UUID.randomUUID();
+        var payload = mapper.createObjectNode().put("taskId", task).put("operationId", id.toString())
+                .put("status", "IN_PROGRESS").put("note", "Kept once").put("occurredAt", "2026-11-22T00:00:00Z");
+        assertThat(sync(f, "TASK_STATUS", id, f.batch, payload).path("status").asText()).isEqualTo("APPLIED");
+        assertThat(mvc.perform(delete("/api/tasks/" + task).header("Authorization", "Bearer " + f.token))
+                .andReturn().getResponse().getStatus()).isEqualTo(204);
+
+        var retry = sync(f, "TASK_STATUS", id, f.batch, payload);
+        assertThat(retry.path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        assertThat(retry.has("response")).isFalse();
+        var descriptor = Map.of("batchId", f.batch, "operationId", id, "entityType", "TASK_STATUS", "serverId", task);
+        var snapshot = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("operations", List.of(descriptor)))))
+                .andReturn().getResponse();
+        assertThat(snapshot.getStatus()).isEqualTo(200);
+        var result = mapper.readTree(snapshot.getContentAsString());
+        assertThat(result.path("deletedTaskIds").toString()).isEqualTo("[" + task + "]");
+        assertThat(result.path("workingSet").path("tasks").toString()).doesNotContain("\"id\":" + task + ",");
+        assertThat(snapshot.getContentAsString()).doesNotContain("Kept once");
+        for (var forged : List.of(
+                Map.of("batchId", f.batch, "operationId", UUID.randomUUID(), "entityType", "TASK_STATUS", "serverId", task),
+                Map.of("batchId", f.batch + 99999, "operationId", id, "entityType", "TASK_STATUS", "serverId", task))) {
+            var invalid = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + f.token)
+                    .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("operations", List.of(forged)))))
+                    .andReturn().getResponse();
+            assertThat(invalid.getStatus()).isBetween(400, 499);
+        }
+        var other = fixture();
+        var forbidden = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + other.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("operations", List.of(descriptor)))))
+                .andReturn().getResponse();
+        assertThat(forbidden.getStatus()).isBetween(400, 499);
+        String otherEmail = jdbc.queryForObject("SELECT email FROM app_user WHERE id = ?", String.class, other.user);
+        jdbc.update("UPDATE app_user SET farm_id = ? WHERE id = ?", f.farm, other.user);
+        var otherLogin = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("email", otherEmail, "password", "test-password-123"))))
+                .andReturn().getResponse();
+        assertThat(otherLogin.getStatus()).isEqualTo(200);
+        String otherToken = mapper.readTree(otherLogin.getContentAsString()).path("token").asText();
+        var wrongActor = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + otherToken)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("operations", List.of(descriptor)))))
+                .andReturn().getResponse();
+        assertThat(wrongActor.getStatus()).isBetween(400, 499);
+        String email = jdbc.queryForObject("SELECT email FROM app_user WHERE id = ?", String.class, f.user);
+        var login = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("email", email, "password", "test-password-123"))))
+                .andReturn().getResponse();
+        assertThat(login.getStatus()).isEqualTo(200);
+        String credential = mapper.readTree(login.getContentAsString()).path("refreshToken").asText();
+        var operation = Map.of("operationId", id, "schemaVersion", 1, "entityType", "TASK_STATUS", "batchId", f.batch,
+                "occurredAt", "2026-11-22T00:00:00Z", "payload", payload);
+        var background = mvc.perform(post("/api/auth/background-sync").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("refreshToken", credential, "expectedUserId", f.user,
+                        "expectedFarmId", f.farm, "operation", operation)))).andReturn().getResponse();
+        assertThat(background.getStatus()).isEqualTo(200);
+        var backgroundResult = mapper.readTree(background.getContentAsString());
+        assertThat(backgroundResult.path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        assertThat(backgroundResult.path("snapshot").path("deletedTaskIds").toString()).isEqualTo("[" + task + "]");
+        assertThat(background.getContentAsString()).doesNotContain("Kept once");
+        assertThat(sync(f, "TASK_STATUS", id, f.batch, payload.deepCopy().put("note", "changed")).path("status").asText())
+                .isEqualTo("CONFLICT");
+        UUID unseen = UUID.randomUUID();
+        assertThat(sync(f, "TASK_STATUS", unseen, f.batch,
+                payload.deepCopy().put("operationId", unseen.toString())).path("status").asText()).isEqualTo("REJECTED");
+        assertThat(sync(fixture(), "TASK_STATUS", id, f.batch, payload).path("status").asText())
+                .isIn("CONFLICT", "REJECTED");
+        assertThat(sync(f, "TASK_STATUS", id, f.batch + 99999, payload).path("status").asText()).isEqualTo("CONFLICT");
+        var direct = payload.deepCopy(); direct.remove("taskId");
+        assertThat(mvc.perform(post("/api/tasks/" + task + "/status").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON).content(direct.toString()))
+                .andReturn().getResponse().getStatus()).isEqualTo(404);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM handler_task_status_history WHERE operation_id=?", Integer.class, id))
+                .isEqualTo(1);
+    }
+
+    @Test void deletedTaskAcknowledgementStillRequiresTheHandlersCurrentAssignment() throws Exception {
+        var manager = fixture();
+        String email = "task-handler-" + UUID.randomUUID() + "@example.test";
+        var registered = mvc.perform(post("/api/auth/register").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("email", email, "password", "test-password-123", "fullName", "Test Handler"))))
+                .andReturn().getResponse();
+        assertThat(registered.getStatus()).isEqualTo(201);
+        long handlerId = mapper.readTree(registered.getContentAsString()).path("userId").asLong();
+        jdbc.update("UPDATE app_user SET role='HANDLER', farm_id=? WHERE id=?", manager.farm, handlerId);
+        var login = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("email", email, "password", "test-password-123"))))
+                .andReturn().getResponse();
+        assertThat(login.getStatus()).isEqualTo(200);
+        var handler = new Fixture(mapper.readTree(login.getContentAsString()).path("token").asText(),
+                manager.farm, handlerId, manager.batch, manager.day);
+        var created = mvc.perform(post("/api/tasks").header("Authorization", "Bearer " + manager.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("title", "Assigned task",
+                        "batchId", manager.batch, "assignedHandlerId", handlerId, "assignmentMode", "SPECIFIC_HANDLER"))))
+                .andReturn().getResponse();
+        assertThat(created.getStatus()).isEqualTo(201);
+        long task = mapper.readTree(created.getContentAsString()).path("id").asLong();
+        UUID id = UUID.randomUUID();
+        var payload = mapper.createObjectNode().put("taskId", task).put("operationId", id.toString())
+                .put("status", "COMPLETED").put("note", "Private handler feedback").put("occurredAt", "2026-11-22T00:00:00Z");
+        assertThat(sync(handler, "TASK_STATUS", id, manager.batch, payload).path("status").asText()).isEqualTo("APPLIED");
+        assertThat(mvc.perform(delete("/api/tasks/" + task).header("Authorization", "Bearer " + manager.token))
+                .andReturn().getResponse().getStatus()).isEqualTo(204);
+        assertThat(sync(handler, "TASK_STATUS", id, manager.batch, payload).path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        var descriptor = Map.of("batchId", manager.batch, "operationId", id, "entityType", "TASK_STATUS", "serverId", task);
+        var snapshotBody = mapper.writeValueAsString(Map.of("operations", List.of(descriptor)));
+        var allowed = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + handler.token)
+                .contentType(MediaType.APPLICATION_JSON).content(snapshotBody)).andReturn().getResponse();
+        assertThat(allowed.getStatus()).isEqualTo(200);
+        assertThat(mapper.readTree(allowed.getContentAsString()).path("deletedTaskIds").toString()).isEqualTo("[" + task + "]");
+        jdbc.update("UPDATE handler_task SET assigned_handler_id=? WHERE id=?", manager.user, task);
+        var revoked = sync(handler, "TASK_STATUS", id, manager.batch, payload);
+        assertThat(revoked.path("status").asText()).isEqualTo("REJECTED");
+        assertThat(revoked.toString()).doesNotContain("Private handler feedback");
+        var forbidden = mvc.perform(post("/api/offline/reconcile-snapshot").header("Authorization", "Bearer " + handler.token)
+                .contentType(MediaType.APPLICATION_JSON).content(snapshotBody)).andReturn().getResponse();
+        assertThat(forbidden.getStatus()).isBetween(400, 499);
+        assertThat(forbidden.getContentAsString()).doesNotContain("Private handler feedback");
+    }
+
     @Test void taskReceiptBindsNotesAndTimeAndCannotReplayAnOldStatusOverANewOne() throws Exception {
         var f=fixture();UUID id=UUID.randomUUID();
         var created=mvc.perform(post("/api/tasks").header("Authorization","Bearer "+f.token).contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("title","Replay task","batchId",f.batch)))).andReturn().getResponse();
@@ -250,6 +388,39 @@ class CommandReplayMatrixIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT calculated_cost FROM farm_input_log WHERE operation_id=?",java.math.BigDecimal.class,id)).isEqualByComparingTo("5.00");
         assertThat(jdbc.queryForObject("SELECT stock_on_hand FROM farm_product WHERE id=?",java.math.BigDecimal.class,productId)).isEqualByComparingTo("9");
         assertThat(jdbc.queryForObject("SELECT status FROM handler_task WHERE id=?",String.class,taskId)).isEqualTo("COMPLETED");
+    }
+
+    @Test void recordingAVaccineDoesNotRewriteADeletedReminder() throws Exception {
+        var f = fixture();
+        var product = mvc.perform(post("/api/inventory/products").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("productType", "VACCINE",
+                        "brandName", "Deleted reminder vaccine", "stockUnit", "vial", "openingQuantity", 10, "openingUnitCost", 5))))
+                .andReturn().getResponse();
+        assertThat(product.getStatus()).isEqualTo(201);
+        long productId = mapper.readTree(product.getContentAsString()).path("id").asLong();
+        var program = mvc.perform(post("/api/vaccination-programs").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("name", "Deleted reminder schedule",
+                        "items", List.of(Map.of("vaccineName", "Deleted reminder vaccine", "farmProductId", productId,
+                                "ageOffsetValue", 0, "ageOffsetUnit", "DAY")))))).andReturn().getResponse();
+        assertThat(program.getStatus()).isEqualTo(200);
+        long programId = mapper.readTree(program.getContentAsString()).path("id").asLong();
+        var assigned = mvc.perform(post("/api/batches/" + f.batch + "/vaccination-plan").header("Authorization", "Bearer " + f.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of("programId", programId))))
+                .andReturn().getResponse();
+        assertThat(assigned.getStatus()).isEqualTo(200);
+        var plan = mapper.readTree(assigned.getContentAsString()).get(0);
+        long planId = plan.path("id").asLong(), taskId = plan.path("taskId").asLong();
+        assertThat(mvc.perform(delete("/api/tasks/" + taskId).header("Authorization", "Bearer " + f.token))
+                .andReturn().getResponse().getStatus()).isEqualTo(204);
+        UUID operationId = UUID.randomUUID();
+        var vaccine = mapper.createObjectNode().put("planId", planId).put("operationId", operationId.toString())
+                .put("quantity", 2).put("unit", "vial").put("recordedAt", "2026-11-22T00:00:00Z");
+        assertThat(sync(f, "VACCINATION_PLAN", operationId, f.batch, vaccine).path("status").asText()).isEqualTo("APPLIED");
+        assertThat(sync(f, "VACCINATION_PLAN", operationId, f.batch, vaccine).path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        assertThat(jdbc.queryForObject("SELECT status FROM handler_task WHERE id=?", String.class, taskId)).isEqualTo("CANCELLED");
+        assertThat(jdbc.queryForObject("SELECT deleted_at IS NOT NULL FROM handler_task WHERE id=?", Boolean.class, taskId)).isTrue();
+        assertThat(jdbc.queryForObject("SELECT stock_on_hand FROM farm_product WHERE id=?", java.math.BigDecimal.class, productId)).isEqualByComparingTo("8");
+        assertThat(jdbc.queryForObject("SELECT calculated_cost FROM farm_input_log WHERE operation_id=?", java.math.BigDecimal.class, operationId)).isEqualByComparingTo("10");
     }
 
     @Test void unscheduledVaccineInputDoesNotCompleteAPlannedDose() throws Exception {

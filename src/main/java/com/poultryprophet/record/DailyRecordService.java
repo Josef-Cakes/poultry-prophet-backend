@@ -147,4 +147,13 @@ public class DailyRecordService {
                 .map(DailyRecordResponse::from)
                 .toList();
     }
+
+    @Transactional(readOnly = true)
+    public DailyRecordResponse byId(Long batchId, Long farmId, Long recordId) {
+        batchService.requireBatch(batchId, farmId);
+        DailyRecord record = recordRepository.findById(recordId)
+                .filter(value -> batchId.equals(value.getBatch().getId()))
+                .orElseThrow(() -> new com.poultryprophet.common.NotFoundException("Measurement not found."));
+        return DailyRecordResponse.from(record);
+    }
 }

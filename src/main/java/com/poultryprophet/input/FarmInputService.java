@@ -147,6 +147,15 @@ public class FarmInputService {
     }
 
     @Transactional(readOnly = true)
+    public FarmInputLogResponse byOperationId(Long farmId, Long batchId, UUID operationId) {
+        batchService.requireBatch(batchId, farmId);
+        FarmInputLog input = repository.findByOperationId(operationId)
+                .filter(value -> farmId.equals(value.getFarmId()) && batchId.equals(value.getBatchId()))
+                .orElseThrow(() -> new NotFoundException("Product use not found."));
+        return FarmInputLogResponse.from(input);
+    }
+
+    @Transactional(readOnly = true)
     public PageResponse<FarmInputLogResponse> page(Long farmId, Long batchId, Long cycleId,
                                                    Boolean farmWide, InputProductType productType,
                                                    int page, int size) {

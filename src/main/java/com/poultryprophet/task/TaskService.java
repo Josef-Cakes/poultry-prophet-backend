@@ -7,6 +7,7 @@ import com.poultryprophet.common.ConflictException;
 import com.poultryprophet.common.PageResponse;
 import com.poultryprophet.incubation.IncubationService;
 import com.poultryprophet.task.dto.CreateTaskRequest;
+import com.poultryprophet.task.dto.CancelTaskRequest;
 import com.poultryprophet.task.dto.TaskResponse;
 import com.poultryprophet.task.dto.TaskSummaryResponse;
 import com.poultryprophet.task.dto.HandlerTaskQueueSummary;
@@ -104,7 +105,7 @@ public class TaskService {
                 requested == HandlerTaskQueueBucket.COMPLETED ? TaskView.COMPLETED : TaskView.OPEN,
                 TaskDueBucket.ALL, null, null, null, null, null, null, null);
         Specification<HandlerTask> query = orderedSpecification(
-                specification(farmId, userId, false, filter, false).and(queueBucket(requested)),
+                specification(farmId, userId, false, filter, true).and(queueBucket(requested)),
                 requested == HandlerTaskQueueBucket.COMPLETED ? TaskOrdering.COMPLETED : TaskOrdering.OPEN);
         Page<HandlerTask> result = taskRepository.findAll(query,
                 PageRequest.of(Math.max(0, page), Math.max(1, Math.min(size, 20))));
@@ -236,6 +237,7 @@ public class TaskService {
         return (root, query, cb) -> {
             List<Predicate> predicates = new ArrayList<>();
             predicates.add(cb.equal(root.get("farmId"), farmId));
+            predicates.add(cb.isNull(root.get("deletedAt")));
             Instant now = Instant.now(applicationClock);
             if (!manager) {
                 predicates.add(cb.and(
@@ -334,6 +336,7 @@ public class TaskService {
     private Specification<HandlerTask> futureVaccinationWorkingSet(Long farmId, Long userId) {
         return (root, query, cb) -> cb.and(
                 cb.equal(root.get("farmId"), farmId),
+                cb.isNull(root.get("deletedAt")),
                 root.get("status").in(TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED),
                 cb.equal(cb.upper(root.get("sourceType")), "VACCINATION_PLAN"),
                 cb.or(cb.equal(root.get("assignedHandlerId"), userId),
@@ -353,6 +356,27 @@ public class TaskService {
             throw new NotFoundException("Task " + id + " not found");
         }
         return response(task);
+    }
+
+    /** Check current access for a sync acknowledgement without exposing a removed task. */
+    @Transactional(readOnly = true)
+    public void requireSyncAcknowledgementAccess(Long id, Long farmId, Long userId, boolean manager) {
+        HandlerTask task = taskRepository.findByIdAndFarmId(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+        if (!canViewTask(task, farmId, userId, manager)) {
+            throw new NotFoundException("Task " + id + " not found");
+        }
+    }
+
+    /** Determine whether an authorized task is removed without exposing its details. */
+    @Transactional(readOnly = true)
+    public boolean deletedForSyncAcknowledgement(Long id, Long farmId, Long userId, boolean manager, Long batchId) {
+        HandlerTask task = taskRepository.findByIdAndFarmId(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+        Long actualBatchId = task.getBatchId() == null ? 0L : task.getBatchId();
+        if (!canViewTask(task, farmId, userId, manager) || !java.util.Objects.equals(actualBatchId, batchId))
+            throw new NotFoundException("Task " + id + " not found");
+        return task.getDeletedAt() != null;
     }
 
     @Transactional
@@ -396,6 +420,7 @@ public class TaskService {
                                      UpdateTaskStatusRequest request) {
         HandlerTask task = taskRepository.findByIdAndFarmIdForUpdate(id, farmId)
                 .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+        if (task.getDeletedAt() != null) throw new NotFoundException("Task " + id + " not found");
         if (manager && request.status() == TaskStatus.COMPLETED && !"SELECTION_REVIEW_FOLLOWUP".equals(task.getSourceType())) {
             throw new BadRequestException("Managers monitor tasks; handlers complete them");
         }
@@ -482,7 +507,50 @@ public class TaskService {
     @Transactional(readOnly = true)
     public HandlerTask require(Long id, Long farmId) {
         return taskRepository.findByIdAndFarmId(id, farmId)
+                .filter(task -> task.getDeletedAt() == null)
                 .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+    }
+
+    @Transactional
+    public void delete(Long id, Long farmId, Long managerId) {
+        HandlerTask task = taskRepository.findByIdAndFarmIdForUpdate(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+        if (task.getDeletedAt() != null) return;
+        TaskStatus previous = task.getStatus();
+        if (List.of(TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED).contains(previous)) {
+            task.setStatus(TaskStatus.CANCELLED);
+        }
+        Instant now = Instant.now(applicationClock);
+        task.setDeletedAt(now);
+        task.setDeletedBy(managerId);
+        task.setUpdatedAt(now);
+        recordStatus(task, managerId, previous, task.getStatus(), "Task removed by manager", null, now);
+        taskRepository.save(task);
+    }
+
+    @Transactional
+    public TaskResponse close(Long id, Long farmId, Long managerId, CancelTaskRequest request) {
+        HandlerTask task = taskRepository.findByIdAndFarmIdForUpdate(id, farmId)
+                .orElseThrow(() -> new NotFoundException("Task " + id + " not found"));
+        if (task.getDeletedAt() != null) throw new NotFoundException("Task " + id + " not found");
+        if (task.getStatus() == TaskStatus.CANCELLED) return response(task);
+        if (task.getStatus() == TaskStatus.COMPLETED) throw new ConflictException("Completed tasks cannot be closed");
+        if (!List.of("NO_LONGER_NEEDED", "DUPLICATE", "WRONG_BATCH", "WRONG_ASSIGNMENT", "SCHEDULE_CHANGED", "BATCH_OPERATION_ENDED", "OTHER").contains(request.reasonCode()))
+            throw new BadRequestException("Choose a valid reason to close the task");
+        String reason = trim(request.reason());
+        if ("OTHER".equals(request.reasonCode()) && reason == null) throw new BadRequestException("Add a reason for closing this task");
+        if ("VACCINATION_PLAN".equals(task.getSourceType()) && taskRepository.hasScheduledVaccination(farmId, id, task.getSourceId()))
+            throw new ConflictException("Use the vaccination schedule to skip or record an active vaccine");
+        String note = request.reasonCode() + (reason == null ? "" : ": " + reason);
+        applyStatus(task, TaskStatus.CANCELLED, managerId, note, request.operationId(), request.occurredAt());
+        task.setUpdatedAt(Instant.now(applicationClock));
+        return response(taskRepository.save(task));
+    }
+
+    @Transactional(readOnly = true)
+    public List<TaskStatusHistory> history(Long id, Long farmId, Long userId, boolean manager) {
+        get(id, farmId, userId, manager);
+        return historyRepository.findByTaskIdOrderByChangedAtAsc(id);
     }
 
     private void validateReferences(Long farmId, Long batchId, Long cycleId, Long handlerId,

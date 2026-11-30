@@ -117,6 +117,98 @@ class SelectionUpdateReplayIntegrationTest {
         assertThat(jdbc.queryForObject("SELECT count(*) FROM batch_vaccination_plan_item WHERE batch_id=?",Integer.class,f.batch)).isEqualTo(1);
     }
 
+    @Test void handlerScheduleReplayIsIdempotentAndCannotCrossFarms() throws Exception {
+        var farm = fixture();
+        String email = UUID.randomUUID() + "@example.test";
+        String password = "synthetic-handler-password";
+        var created = mvc.perform(post("/api/handlers").header("Authorization", "Bearer " + farm.token)
+                .contentType(MediaType.APPLICATION_JSON).content(mapper.writeValueAsString(Map.of(
+                        "email", email, "password", password, "fullName", "Synthetic Handler"))))
+                .andReturn().getResponse();
+        assertThat(created.getStatus()).isEqualTo(201);
+        var login = mvc.perform(post("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("email", email, "password", password))))
+                .andReturn().getResponse();
+        assertThat(login.getStatus()).isEqualTo(200);
+        var handler = new Fixture(mapper.readTree(login.getContentAsString()).path("token").asText(), farm.batch, farm.session);
+        UUID id = UUID.randomUUID();
+        String name = "Synthetic handler schedule " + id;
+        var body = schedulePayload(id, name);
+        assertThat(schedule(handler, id, body).path("status").asText()).isEqualTo("APPLIED");
+        assertThat(schedule(handler, id, body).path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM offline_command_receipt WHERE operation_id=?", Integer.class, id)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM vaccination_program WHERE name=?", Integer.class, name)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM batch_vaccination_plan_item WHERE batch_id=?", Integer.class, farm.batch)).isEqualTo(1);
+
+        var otherFarm = fixture();
+        UUID crossFarmId = UUID.randomUUID();
+        String crossFarmName = "Rejected cross farm " + crossFarmId;
+        var foreignBatch = new Fixture(handler.token, otherFarm.batch, otherFarm.session);
+        assertThat(schedule(foreignBatch, crossFarmId, schedulePayload(crossFarmId, crossFarmName)).path("status").asText()).isEqualTo("REJECTED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM vaccination_program WHERE name=?", Integer.class, crossFarmName)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM offline_command_receipt WHERE operation_id=?", Integer.class, crossFarmId)).isZero();
+    }
+
+    @Test void offlineReplacementCannotOverwriteAChangedOrUnverifiableSchedule() throws Exception {
+        var f = fixture();
+        UUID initial = UUID.randomUUID();
+        assertThat(schedule(f, initial, schedulePayload(initial, "Original schedule")).path("status").asText()).isEqualTo("APPLIED");
+        long planId = jdbc.queryForObject("SELECT id FROM batch_vaccination_plan_item WHERE batch_id=? AND status='SCHEDULED'", Long.class, f.batch);
+
+        UUID legacyId = UUID.randomUUID();
+        var legacy = new LinkedHashMap<String,Object>(schedulePayload(legacyId, "Unverifiable replacement"));
+        legacy.put("replace", true);
+        assertThat(schedule(f, legacyId, legacy).path("status").asText()).isEqualTo("CONFLICT");
+        assertThat(jdbc.queryForObject("SELECT status FROM batch_vaccination_plan_item WHERE id=?", String.class, planId)).isEqualTo("SCHEDULED");
+
+        jdbc.update("UPDATE batch_vaccination_plan_item SET status='SKIPPED' WHERE id=?", planId);
+        UUID staleId = UUID.randomUUID();
+        var stale = new LinkedHashMap<String,Object>(schedulePayload(staleId, "Stale replacement"));
+        stale.put("replace", true);
+        stale.put("expectedPlan", List.of(Map.of("id", planId, "status", "SCHEDULED")));
+        assertThat(schedule(f, staleId, stale).path("status").asText()).isEqualTo("CONFLICT");
+        assertThat(jdbc.queryForObject("SELECT status FROM batch_vaccination_plan_item WHERE id=?", String.class, planId)).isEqualTo("SKIPPED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM vaccination_program WHERE name IN ('Unverifiable replacement','Stale replacement')", Integer.class)).isZero();
+    }
+
+    @Test void offlineReplacementWithMatchingPlanCanReplayOnlyOnce() throws Exception {
+        var f = fixture();
+        UUID initial = UUID.randomUUID();
+        assertThat(schedule(f, initial, schedulePayload(initial, "Original guarded schedule")).path("status").asText()).isEqualTo("APPLIED");
+        long planId = jdbc.queryForObject("SELECT id FROM batch_vaccination_plan_item WHERE batch_id=? AND status='SCHEDULED'", Long.class, f.batch);
+        UUID id = UUID.randomUUID();
+        var replacement = new LinkedHashMap<String,Object>(schedulePayload(id, "Guarded replacement"));
+        replacement.put("replace", true);
+        replacement.put("expectedPlan", List.of(Map.of("id", planId, "status", "SCHEDULED")));
+        assertThat(schedule(f, id, replacement).path("status").asText()).isEqualTo("APPLIED");
+        assertThat(schedule(f, id, replacement).path("status").asText()).isEqualTo("ALREADY_APPLIED");
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM vaccination_program WHERE name='Guarded replacement'", Integer.class)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM offline_command_receipt WHERE operation_id=?", Integer.class, id)).isEqualTo(1);
+    }
+
+    @Test void competingOfflineScheduleReplacementsCannotBothOverwriteTheSamePlan() throws Exception {
+        var f = fixture();
+        UUID initial = UUID.randomUUID();
+        assertThat(schedule(f, initial, schedulePayload(initial, "Concurrent original")).path("status").asText()).isEqualTo("APPLIED");
+        long planId = jdbc.queryForObject("SELECT id FROM batch_vaccination_plan_item WHERE batch_id=? AND status='SCHEDULED'", Long.class, f.batch);
+        UUID first = UUID.randomUUID(), second = UUID.randomUUID();
+        var a = new LinkedHashMap<String,Object>(schedulePayload(first, "Concurrent A"));
+        var b = new LinkedHashMap<String,Object>(schedulePayload(second, "Concurrent B"));
+        for (var payload : List.of(a,b)) {
+            payload.put("replace", true);
+            payload.put("expectedPlan", List.of(Map.of("id", planId, "status", "SCHEDULED")));
+        }
+        try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var start = new java.util.concurrent.CountDownLatch(1);
+            var one = pool.submit(() -> { start.await(); return schedule(f, first, a).path("status").asText(); });
+            var two = pool.submit(() -> { start.await(); return schedule(f, second, b).path("status").asText(); });
+            start.countDown();
+            assertThat(List.of(one.get(30,java.util.concurrent.TimeUnit.SECONDS), two.get(30,java.util.concurrent.TimeUnit.SECONDS)))
+                    .containsExactlyInAnyOrder("APPLIED", "CONFLICT");
+        }
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM vaccination_program WHERE name IN ('Concurrent A','Concurrent B')", Integer.class)).isEqualTo(1);
+    }
+
     @Test void missingSchemaRetainsCommandsWithoutApplyingUpdates() throws Exception {
         var f=fixture(); var body=payload(UUID.randomUUID(),5,0L);
         var ready = mapper.readTree(mvc.perform(get("/api/version")).andReturn().getResponse().getContentAsString()).path("offlineCapabilities");

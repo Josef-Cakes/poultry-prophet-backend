@@ -51,6 +51,45 @@ class TaskServiceTest {
     }
 
     @Test
+    void deletingAnOpenTaskKeepsAuditHistoryAndRejectsLaterCompletion() {
+        HandlerTask task = new HandlerTask();
+        task.setId(7L); task.setFarmId(1L); task.setAssignmentScope("FARM_TEAM"); task.setStatus(TaskStatus.TODO);
+        when(taskRepository.findByIdAndFarmIdForUpdate(7L, 1L)).thenReturn(Optional.of(task));
+        service.delete(7L, 1L, 10L);
+        assertEquals(TaskStatus.CANCELLED, task.getStatus());
+        assertEquals(10L, task.getDeletedBy());
+        assertEquals(Instant.parse("2026-10-23T00:00:00Z"), task.getDeletedAt());
+        var history = ArgumentCaptor.forClass(TaskStatusHistory.class);
+        verify(historyRepository).save(history.capture());
+        assertEquals(TaskStatus.TODO, history.getValue().getPreviousStatus());
+        assertEquals(TaskStatus.CANCELLED, history.getValue().getStatus());
+        assertThrows(com.poultryprophet.common.NotFoundException.class, () -> service.updateStatus(7L, 1L, 22L, false,
+                new UpdateTaskStatusRequest(TaskStatus.COMPLETED, "late offline completion")));
+    }
+
+    @Test
+    void managerCanCloseAnUnneededTaskAndRetryWithoutDuplicateHistory() {
+        HandlerTask task = new HandlerTask();
+        task.setId(8L); task.setFarmId(1L); task.setAssignmentScope("FARM_TEAM"); task.setStatus(TaskStatus.TODO);
+        when(taskRepository.findByIdAndFarmIdForUpdate(8L, 1L)).thenReturn(Optional.of(task));
+        when(taskRepository.save(any(HandlerTask.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var request = new com.poultryprophet.task.dto.CancelTaskRequest("NO_LONGER_NEEDED", "Work finished another way", null, null);
+        assertEquals("CANCELLED", service.close(8L, 1L, 10L, request).status());
+        assertEquals("CANCELLED", service.close(8L, 1L, 10L, request).status());
+        verify(historyRepository).save(any(TaskStatusHistory.class));
+    }
+
+    @Test
+    void managerCannotCloseAnActiveVaccinationAsAnOrphan() {
+        HandlerTask task = new HandlerTask();
+        task.setId(9L); task.setFarmId(1L); task.setSourceId(3L); task.setSourceType("VACCINATION_PLAN"); task.setStatus(TaskStatus.TODO);
+        when(taskRepository.findByIdAndFarmIdForUpdate(9L, 1L)).thenReturn(Optional.of(task));
+        when(taskRepository.hasScheduledVaccination(1L, 9L, 3L)).thenReturn(true);
+        assertThrows(com.poultryprophet.common.ConflictException.class, () -> service.close(9L, 1L, 10L,
+                new com.poultryprophet.task.dto.CancelTaskRequest("SCHEDULE_CHANGED", null, null, null)));
+    }
+
+    @Test
     void createsFarmWideTaskWithoutAHandler() {
         when(taskRepository.save(any(HandlerTask.class))).thenAnswer(invocation -> invocation.getArgument(0));
         TaskResponse saved = service.create(1L, 10L,

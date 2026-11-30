@@ -3,6 +3,7 @@ package com.poultryprophet.task;
 import com.poultryprophet.security.CustomUserDetails;
 import com.poultryprophet.common.PageResponse;
 import com.poultryprophet.task.dto.CreateTaskRequest;
+import com.poultryprophet.task.dto.CancelTaskRequest;
 import com.poultryprophet.task.dto.TaskResponse;
 import com.poultryprophet.task.dto.TaskSummaryResponse;
 import com.poultryprophet.task.dto.HandlerTaskQueueSummary;
@@ -76,6 +77,13 @@ public class TaskController {
         return service.handlerQueueSummary(principal.getFarmId(), principal.getId());
     }
 
+    /** Complete offline task working set for the authenticated farm and role. */
+    @GetMapping("/offline")
+    public java.util.List<TaskResponse> offline(@AuthenticationPrincipal CustomUserDetails principal) {
+        boolean manager = principal.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
+        return service.offlineTasks(principal.getFarmId(), principal.getId(), manager);
+    }
+
     @GetMapping("/mine")
     public PageResponse<TaskResponse> mine(@RequestParam(defaultValue = "0") int page,
                                            @RequestParam(defaultValue = "20") int size,
@@ -97,6 +105,26 @@ public class TaskController {
     public TaskResponse update(@PathVariable Long id, @RequestBody UpdateTaskRequest request,
                                @AuthenticationPrincipal CustomUserDetails principal) {
         return service.update(id, principal.getFarmId(), principal.getId(), request);
+    }
+
+    @DeleteMapping("/{id:\\d+}")
+    @PreAuthorize("hasRole('MANAGER')")
+    public ResponseEntity<Void> delete(@PathVariable Long id, @AuthenticationPrincipal CustomUserDetails principal) {
+        service.delete(id, principal.getFarmId(), principal.getId());
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id:\\d+}/close")
+    @PreAuthorize("hasRole('MANAGER')")
+    public TaskResponse close(@PathVariable Long id, @Valid @RequestBody CancelTaskRequest request,
+                              @AuthenticationPrincipal CustomUserDetails principal) {
+        return service.close(id, principal.getFarmId(), principal.getId(), request);
+    }
+
+    @GetMapping("/{id:\\d+}/history")
+    public java.util.List<TaskStatusHistory> history(@PathVariable Long id, @AuthenticationPrincipal CustomUserDetails principal) {
+        boolean manager = principal.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
+        return service.history(id, principal.getFarmId(), principal.getId(), manager);
     }
 
     @PostMapping("/{id:\\d+}/status")

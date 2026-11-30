@@ -141,6 +141,17 @@ public class BatchEventService {
                 .toList();
     }
 
+    /** Read one event by its stable command ID, even when it is older than the recent list. */
+    @Transactional(readOnly = true)
+    public BatchEventResponse byOperationId(Long batchId, Long farmId, UUID operationId) {
+        batchService.requireBatch(batchId, farmId);
+        BatchEvent event = eventRepository.findByOperationId(operationId)
+                .filter(value -> batchId.equals(value.getBatchId()))
+                .orElseThrow(() -> new com.poultryprophet.common.NotFoundException("Batch event not found."));
+        String name = userRepository.findById(event.getHandlerId()).map(User::getFullName).orElse("Unknown");
+        return BatchEventResponse.from(event, name, event.getPopulationAfter());
+    }
+
     @Transactional(readOnly = true)
     public com.poultryprophet.common.PageResponse<BatchEventResponse> page(Long batchId, Long farmId,
                                                                              LocalDate start, LocalDate end,

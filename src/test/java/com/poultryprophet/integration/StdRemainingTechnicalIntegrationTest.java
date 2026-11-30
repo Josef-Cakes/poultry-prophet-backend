@@ -111,6 +111,24 @@ class StdRemainingTechnicalIntegrationTest {
         assertThat(login.getStatus()).isEqualTo(200);return new Pair(m.path("token").asText(),json.readTree(login.getContentAsString()).path("token").asText(),farm);
     }
     private String today(){return LocalDate.now(ZoneId.of("Asia/Manila")).toString();}
+    @Test void handlerQueueAndOfflineWorkingSetExcludeDeletedAndCompletedOpenTasks() throws Exception {
+        var p = pair();
+        var first = postJson("/api/tasks", p.manager, Map.of("title", "QA completed", "assignmentMode", "ALL_HANDLERS"));
+        var second = postJson("/api/tasks", p.manager, Map.of("title", "QA deleted", "assignmentMode", "ALL_HANDLERS"));
+        var third = postJson("/api/tasks", p.manager, Map.of("title", "QA open", "assignmentMode", "ALL_HANDLERS"));
+        assertThat(first.getStatus()).isEqualTo(201); assertThat(second.getStatus()).isEqualTo(201); assertThat(third.getStatus()).isEqualTo(201);
+        long completed = json.readTree(first.getContentAsString()).path("id").asLong();
+        long deleted = json.readTree(second.getContentAsString()).path("id").asLong();
+        long open = json.readTree(third.getContentAsString()).path("id").asLong();
+        assertThat(postJson("/api/tasks/"+completed+"/status", p.handler, Map.of("status", "COMPLETED")).getStatus()).isEqualTo(200);
+        assertThat(mvc.perform(delete("/api/tasks/"+deleted).header("Authorization", "Bearer "+p.manager)).andReturn().getResponse().getStatus()).isEqualTo(204);
+        var now = getJson("/api/tasks/handler-queue?bucket=NOW", p.handler).path("items");
+        assertThat(now.toString()).contains("\"id\":"+open).doesNotContain("\"id\":"+completed, "\"id\":"+deleted);
+        var done = getJson("/api/tasks/handler-queue?bucket=COMPLETED", p.handler).path("items");
+        assertThat(done.toString()).contains("\"id\":"+completed).doesNotContain("\"id\":"+deleted, "\"id\":"+open);
+        var offline = getJson("/api/tasks/offline", p.handler);
+        assertThat(offline.toString()).contains("\"id\":"+open, "\"id\":"+completed).doesNotContain("\"id\":"+deleted);
+    }
     private Map<String,Object> load(){return Map.of("cycleName","Synthetic hatch "+UUID.randomUUID(),"incubatorCode","TEST-01","bloodline","Test line","eggSource","Synthetic source","loadedDate",LocalDate.parse(today()).minusDays(21).toString(),"eggsLoaded",100);}
     private int patchJson(String path,String token,Map<String,Object> body) throws Exception{return mvc.perform(patch(path).header("Authorization","Bearer "+token).contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsString(body))).andReturn().getResponse().getStatus();}
     @Test void incubationLoadsCompletesAndCreatesExactlyOneBatchWithRoleAndBoundaryChecks() throws Exception {

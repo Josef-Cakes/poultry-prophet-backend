@@ -92,6 +92,18 @@ public class RemainingCommandService {
         // Current task visibility is authorization, not a new-write lifecycle rule.
         // Check it before disclosing a stored task response, including on replay.
         tasks.get(id,farm,user,manager);
+        return applyTask(id, farm, user, manager, request, expectedBatch);
+    }
+
+    /** Only an acknowledgement is returned on this path, never the removed task's stored response. */
+    public SyncOperationResult taskAcknowledgement(Long id,Long farm,Long user,boolean manager,
+            com.poultryprophet.task.dto.UpdateTaskStatusRequest request,Long expectedBatch) {
+        tasks.requireSyncAcknowledgementAccess(id, farm, user, manager);
+        return applyTask(id, farm, user, manager, request, expectedBatch).acknowledgement();
+    }
+
+    private Result<com.poultryprophet.task.dto.TaskResponse> applyTask(Long id,Long farm,Long user,boolean manager,
+            com.poultryprophet.task.dto.UpdateTaskStatusRequest request,Long expectedBatch) {
         var result=execute(request.operationId(),farm,user,"TASK_STATUS","TASK",id,mapper.valueToTree(request),
                 com.poultryprophet.task.dto.TaskResponse.class,()->{
             var saved=tasks.updateStatus(id,farm,user,manager,request);checkBatch(expectedBatch,saved.batchId());return saved;

@@ -50,6 +50,8 @@ class SyncOperationServiceTest {
     @Mock private JdbcTemplate jdbcTemplate;
     @Mock private com.poultryprophet.selectionsession.SelectionSessionCommandService selectionCommands;
     @Mock private CommandReceiptService commandReceipts;
+    @Mock private com.poultryprophet.vaccination.VaccinationService vaccinationService;
+    @Mock private OfflineSyncReceiptRepository receiptRepository;
 
     private ObjectMapper objectMapper;
     private SyncOperationService service;
@@ -65,7 +67,7 @@ class SyncOperationServiceTest {
                 java.time.Clock.system(java.time.ZoneId.of("Asia/Manila")), eventService, inputService, null, selectionSessionService, null, null);
         Validator validator = Validation.buildDefaultValidatorFactory().getValidator();
         service = new SyncOperationService(objectMapper, eventService, inputService, eventRepository, inputRepository,
-                selectionSessionService, selectionSessionRepository, validator, null, null, null, null,
+                selectionSessionService, selectionSessionRepository, validator, null, vaccinationService, null, receiptRepository,
                 java.time.Clock.system(java.time.ZoneId.of("Asia/Manila")), null, dailyRecordService, jdbcTemplate, selectionCommands, commandReceipts, remainingCommands);
     }
 
@@ -112,11 +114,14 @@ class SyncOperationServiceTest {
     }
 
     @Test
-    void handlersCannotCreateOrReplaceVaccinationSchedulesThroughSync() {
+    void handlersCanAssignVaccinationSchedulesThroughSyncLikeTheOnlineEndpoint() {
         UUID id = UUID.randomUUID();
         ObjectNode payload = objectMapper.createObjectNode().put("operationId", id.toString()).put("action", "ASSIGN").put("programId", 1);
-        assertEquals("REJECTED", service.sync(syncRequest(id, "VACCINATION_SCHEDULE", payload), 2L, 4L, Role.HANDLER)
+        when(receiptRepository.findById(id)).thenReturn(java.util.Optional.empty());
+        when(vaccinationService.assign(eq(7L), eq(2L), eq(4L), any())).thenReturn(java.util.List.of());
+        assertEquals("APPLIED", service.sync(syncRequest(id, "VACCINATION_SCHEDULE", payload), 2L, 4L, Role.HANDLER)
                 .results().getFirst().status());
+        verify(vaccinationService).assign(eq(7L), eq(2L), eq(4L), any());
     }
 
     @Test

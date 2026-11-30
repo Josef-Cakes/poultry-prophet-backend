@@ -30,6 +30,6 @@ public class VersionController {
                 release.getEnvironment(),
                 release.getFrontendVersion(),
                 new VersionResponse.OfflineCapabilities(java.util.List.of(2), ready, ready,
-                        ready ? java.util.List.of("BATCH_EVENT", "FARM_INPUT", "SELECTION_SESSION", "SELECTION_SESSION_UPDATE", "SEX_COMPOSITION", "VACCINATION_PLAN", "VACCINATION_SCHEDULE", "TASK_STATUS", "DAILY_RECORD") : java.util.List.of()));
+                        ready ? java.util.List.of("BATCH_EVENT", "FARM_INPUT", "SELECTION_SESSION", "SELECTION_SESSION_UPDATE", "SEX_COMPOSITION", "VACCINATION_PLAN", "VACCINATION_SCHEDULE", "TASK_STATUS", "DAILY_RECORD") : java.util.List.of(), ready));
     }
 }

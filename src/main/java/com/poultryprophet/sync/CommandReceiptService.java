@@ -37,6 +37,18 @@ public class CommandReceiptService {
     }
     public boolean isEnabled() { return enabled; }
 
+    /** A task tombstone is only evidence for the owner of that applied command. */
+    public boolean hasAppliedTaskReceipt(UUID operationId, Long farmId, Long userId, Long taskId) {
+        if (!isReady()) throw new CommandReceiptsUnavailableException();
+        return Boolean.TRUE.equals(jdbc.queryForObject("""
+                SELECT EXISTS (SELECT 1 FROM offline_command_receipt
+                  WHERE operation_id = ? AND schema_version = 1 AND farm_id = ? AND user_id = ?
+                    AND entity_type = 'TASK_STATUS' AND resource_type = 'TASK' AND resource_id = ?
+                    AND outcome IS NOT NULL AND jsonb_exists(outcome, 'response')
+                    AND outcome->'response' <> 'null'::jsonb AND outcome->>'serverId' = CAST(? AS TEXT))
+                """, Boolean.class, operationId, farmId, userId, taskId, taskId));
+    }
+
     /** Fail closed unless the deployed table and an actual valid unique key agree. */
     public boolean isReady() {
         if (!enabled) return false;
