@@ -58,7 +58,7 @@ class SelectionReviewServiceTest {
         batch.setId(7L); batch.setFarmId(3L); batch.setName("Batch");
         batch.setInitialPopulation(100); batch.setCurrentPopulation(100); batch.setStartDate(date);
         when(batchService.requireBatch(7L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
         FarmInputLog input = new FarmInputLog();
         input.setId(55L); input.setRecordedAt(Instant.parse("2026-10-09T03:00:00Z"));
         input.setProductType(InputProductType.FEED); input.setBrandName("Feed");
@@ -103,7 +103,7 @@ class SelectionReviewServiceTest {
         batch.setId(7L); batch.setFarmId(3L); batch.setName("Batch");
         batch.setInitialPopulation(100); batch.setCurrentPopulation(100); batch.setStartDate(date);
         when(batchService.requireBatch(7L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
         FarmInputLog valued = costInput(1L, new BigDecimal("70"));
         FarmInputLog missingMovement = costInput(2L, null);
         FarmInputLog unvaluedMovement = costInput(3L, null);
@@ -206,7 +206,7 @@ class SelectionReviewServiceTest {
         LifecycleStage stage = new LifecycleStage("brooding", 0);
 
         when(batchService.requireBatch(7L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(stage, true));
         var observedAt = java.time.Instant.parse("2026-09-10T02:00:00Z");
         var healthDeath = event(EventType.HEALTH_DEATH, 2, -2);
         healthDeath.setOccurredAt(observedAt);
@@ -255,7 +255,7 @@ class SelectionReviewServiceTest {
         Batch batch = new Batch(); batch.setId(7L); batch.setFarmId(3L); batch.setName("Flock");
         batch.setStartDate(start); batch.setInitialPopulation(10); batch.setCurrentPopulation(11);
         when(batchService.requireBatch(7L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(new LifecycleStage("brooding", 0), true));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(7L, start, end))
                 .thenReturn(List.of(event(EventType.TRANSFER_IN, 1, 1)));
         ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
@@ -284,7 +284,7 @@ class SelectionReviewServiceTest {
         LifecycleStage stage = new LifecycleStage("brooding", 0);
 
         when(batchService.requireBatch(10L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(stage, true));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 10L, batch.getStartDate(), LocalDate.of(2026, 10, 9)))
                 .thenReturn(List.of(event(EventType.HEALTH_DEATH, 100, -100),
@@ -319,7 +319,7 @@ class SelectionReviewServiceTest {
         LifecycleStage stage = new LifecycleStage("brooding", 0);
 
         when(batchService.requireBatch(11L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(stage, true));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 11L, batch.getStartDate(), LocalDate.of(2026, 10, 9))).thenReturn(List.of());
         when(inputRepository.findByFarmIdAndBatchIdAndRecordedAtGreaterThanEqualAndRecordedAtLessThanOrderByRecordedAtDesc(eq(3L), eq(11L), any(), any())).thenReturn(List.of());
@@ -371,7 +371,7 @@ class SelectionReviewServiceTest {
         invalidLegacyTotal.setEventDate(today.minusDays(2));
 
         when(batchService.requireBatch(9L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(stage, true));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 9L, batch.getStartDate(), today)).thenReturn(List.of(invalidLegacyTotal));
         when(inputRepository.findByFarmIdAndBatchIdAndRecordedAtGreaterThanEqualAndRecordedAtLessThanOrderByRecordedAtDesc(eq(3L), eq(9L), any(), any())).thenReturn(List.of());
@@ -408,7 +408,7 @@ class SelectionReviewServiceTest {
         LifecycleStage stage = new LifecycleStage("brooding", 0);
 
         when(batchService.requireBatch(8L, 3L)).thenReturn(batch);
-        when(batchService.resolveStage(batch)).thenReturn(new BatchService.StageView(stage, true));
+        when(batchService.resolveStage(eq(batch), any(LocalDate.class))).thenReturn(new BatchService.StageView(stage, true));
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 8L, LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 20))).thenReturn(List.of());
         when(inputRepository.findByFarmIdAndBatchIdAndRecordedAtGreaterThanEqualAndRecordedAtLessThanOrderByRecordedAtDesc(eq(3L), eq(8L), any(), any())).thenReturn(List.of());

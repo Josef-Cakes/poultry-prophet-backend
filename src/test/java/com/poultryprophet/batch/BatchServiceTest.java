@@ -53,6 +53,21 @@ class BatchServiceTest {
     }
 
     @Test
+    void derivesStageAtEveryBoundaryWhenReferenceRowsAreMissing() {
+        LocalDate hatchDate = LocalDate.of(2026, 9, 12);
+        Batch batch = new Batch();
+        batch.setHatchDate(hatchDate);
+        batch.setStage(new LifecycleStage("brooding", 0));
+
+        assertThat(batchService.resolveStage(batch, hatchDate).stage().getName()).isEqualTo("brooding");
+        assertThat(batchService.resolveStage(batch, hatchDate.plusDays(30)).stage().getName()).isEqualTo("brooding");
+        assertThat(batchService.resolveStage(batch, hatchDate.plusDays(31)).stage().getName()).isEqualTo("ranging");
+        assertThat(batchService.resolveStage(batch, hatchDate.plusDays(120)).stage().getName()).isEqualTo("ranging");
+        assertThat(batchService.resolveStage(batch, hatchDate.plusDays(121)).stage().getName()).isEqualTo("pre-conditioning");
+        assertThat(batch.getStage().getName()).isEqualTo("brooding");
+    }
+
+    @Test
     void rejectsCreationUntilHandlerJoinsAFarm() {
         CreateBatchRequest request = request();
 

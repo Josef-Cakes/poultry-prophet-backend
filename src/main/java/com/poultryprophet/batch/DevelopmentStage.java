@@ -1,7 +1,7 @@
 package com.poultryprophet.batch;
 
 public enum DevelopmentStage {
-    BROODING("Brooding & Chick Stage", 1, 30),
+    BROODING("Brooding & Chick Stage", 0, 30),
     RANGING("Range & Growing Stage", 31, 120),
     SELECTION("Pre-Selection & Final Evaluation", 121, 150),
     COMPLETED("Lifecycle Completed", 151, Integer.MAX_VALUE);

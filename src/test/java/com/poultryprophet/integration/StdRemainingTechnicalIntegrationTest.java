@@ -111,6 +111,50 @@ class StdRemainingTechnicalIntegrationTest {
         assertThat(login.getStatus()).isEqualTo(200);return new Pair(m.path("token").asText(),json.readTree(login.getContentAsString()).path("token").asText(),farm);
     }
     private String today(){return LocalDate.now(ZoneId.of("Asia/Manila")).toString();}
+    @Test
+    void workFilterReturnsAssignedBatchTasksAndCompletionTimeWithoutScheduledVaccines() throws Exception {
+        var pair = pair();
+        long batch = newBatch(pair.manager, "Work filter target", 15);
+        long otherBatch = newBatch(pair.manager, "Different batch", 10);
+
+        long assigned = createBatchTask(pair.manager, batch, "Inspect feeder");
+        long finished = createBatchTask(pair.manager, batch, "Check water");
+        long followUp = createBatchTask(pair.manager, batch, "Follow-up review");
+        createBatchTask(pair.manager, otherBatch, "Different batch task");
+
+        var program = postJson("/api/vaccination-programs", pair.manager, Map.of("name", "Work filter schedule",
+                "items", java.util.List.of(Map.of("vaccineName", "Scheduled vaccine", "ageOffsetValue", 0, "ageOffsetUnit", "DAY"))));
+        assertThat(program.getStatus()).isEqualTo(200);
+        long programId = json.readTree(program.getContentAsString()).path("id").asLong();
+        assertThat(postJson("/api/batches/" + batch + "/vaccination-plan", pair.manager,
+                Map.of("programId", programId)).getStatus()).isEqualTo(200);
+        // Give the follow-up the source used by the review service.
+        jdbc.update("update handler_task set source_type = 'SELECTION_REVIEW_FOLLOWUP' where id = ?", followUp);
+        assertThat(postJson("/api/tasks/" + finished + "/status", pair.handler, Map.of("status", "COMPLETED")).getStatus()).isEqualTo(200);
+
+        for (String token : java.util.List.of(pair.manager, pair.handler)) {
+            var open = getJson("/api/tasks?batchId=" + batch + "&view=OPEN&kind=WORK", token);
+            assertThat(open.path("items")).extracting(task -> task.path("id").asLong())
+                    .containsExactlyInAnyOrder(assigned, followUp);
+            var work = getJson("/api/tasks/summary?batchId=" + batch + "&kind=WORK", token);
+            assertThat(work.path("open").asInt()).isEqualTo(2);
+            assertThat(work.path("completed").asInt()).isEqualTo(1);
+            assertThat(getJson("/api/tasks/summary?batchId=" + batch + "&kind=ALL", token).path("open").asInt()).isEqualTo(3);
+            assertThat(getJson("/api/tasks/summary?batchId=" + batch + "&kind=VACCINATION", token).path("open").asInt()).isEqualTo(1);
+            var completed = getJson("/api/tasks?batchId=" + batch + "&view=COMPLETED&kind=WORK", token).path("items");
+            assertThat(completed).hasSize(1);
+            assertThat(completed.get(0).path("id").asLong()).isEqualTo(finished);
+            assertThat(completed.get(0).path("completedAt").asText()).isNotBlank();
+        }
+    }
+
+    private long createBatchTask(String token, long batch, String title) throws Exception {
+        var response = postJson("/api/tasks", token,
+                Map.of("title", title, "assignmentMode", "ALL_HANDLERS", "batchId", batch));
+        assertThat(response.getStatus()).isEqualTo(201);
+        return json.readTree(response.getContentAsString()).path("id").asLong();
+    }
+
     @Test void handlerQueueAndOfflineWorkingSetExcludeDeletedAndCompletedOpenTasks() throws Exception {
         var p = pair();
         var first = postJson("/api/tasks", p.manager, Map.of("title", "QA completed", "assignmentMode", "ALL_HANDLERS"));

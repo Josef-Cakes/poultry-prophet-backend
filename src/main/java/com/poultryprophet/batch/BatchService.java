@@ -233,18 +233,19 @@ public class BatchService {
      * Shared with the dashboard overview.
      */
     public StageView resolveStage(Batch batch) {
-        long days = daysElapsed(batch.getHatchDate());
-        LifecycleStage auto = stageRepository.findByNameIgnoreCase(autoStageName(days))
-                .orElse(batch.getStage()); // fall back to the stored stage if the seed is missing
-        return new StageView(auto, true);
+        return resolveStage(batch, today());
     }
 
     /** Resolves the lifecycle stage as it was on a historical report date. */
     public StageView resolveStage(Batch batch, LocalDate asOfDate) {
         LocalDate effectiveDate = asOfDate == null ? today() : asOfDate;
-        long days = BatchAgePolicy.ageDays(batch.getHatchDate(), effectiveDate);
-        LifecycleStage auto = stageRepository.findByNameIgnoreCase(autoStageName(days))
-                .orElse(batch.getStage());
+        String name = autoStageName(BatchAgePolicy.ageDays(batch.getHatchDate(), effectiveDate));
+        LifecycleStage auto = stageRepository.findByNameIgnoreCase(name)
+                .orElseGet(() -> new LifecycleStage(name, switch (name) {
+                    case "brooding" -> 0;
+                    case "ranging" -> 1;
+                    default -> 2;
+                }));
         return new StageView(auto, true);
     }
 

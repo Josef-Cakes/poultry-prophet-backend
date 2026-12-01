@@ -42,11 +42,12 @@ public class TaskController {
                                            @RequestParam(required = false) String sourceType,
                                            @RequestParam(required = false) String assignmentScope,
                                            @RequestParam(required = false) String search,
+                                           @RequestParam(defaultValue = "ALL") TaskFilter.Kind kind,
                                            @RequestParam(defaultValue = "false") boolean mine,
                                            @AuthenticationPrincipal CustomUserDetails principal) {
         boolean manager = principal.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
         return service.page(principal.getFarmId(), principal.getId(), manager,
-                new TaskFilter(view, dueBucket, batchId, farmWide, assignedHandlerId, priority, sourceType, assignmentScope, search),
+                new TaskFilter(view, dueBucket, batchId, farmWide, assignedHandlerId, priority, sourceType, assignmentScope, search, kind),
                 page, size);
     }
 
@@ -58,10 +59,11 @@ public class TaskController {
                                        @RequestParam(required = false) String sourceType,
                                        @RequestParam(required = false) String assignmentScope,
                                        @RequestParam(required = false) String search,
+                                       @RequestParam(defaultValue = "ALL") TaskFilter.Kind kind,
                                        @AuthenticationPrincipal CustomUserDetails principal) {
         boolean manager = principal.getAuthorities().stream().anyMatch(a -> a.getAuthority().equals("ROLE_MANAGER"));
         return service.summary(principal.getFarmId(), principal.getId(), manager,
-                new TaskFilter(TaskView.ALL, TaskDueBucket.ALL, batchId, farmWide, assignedHandlerId, priority, sourceType, assignmentScope, search));
+                new TaskFilter(TaskView.ALL, TaskDueBucket.ALL, batchId, farmWide, assignedHandlerId, priority, sourceType, assignmentScope, search, kind));
     }
 
     @GetMapping("/handler-queue")

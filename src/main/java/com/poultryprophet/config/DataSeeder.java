@@ -18,16 +18,14 @@ public class DataSeeder {
     public CommandLineRunner seedReferenceData(LifecycleStageRepository stageRepository,
                                                ThresholdConfigRepository thresholdRepository) {
         return args -> {
-            if (stageRepository.count() == 0) {
-                // Lifecycle reference data. Later stages are retained for compatibility but are not
-                // evidence that selection or prediction is an MVP capability.
-                stageRepository.saveAll(List.of(
-                        new LifecycleStage("brooding", 0),
-                        new LifecycleStage("ranging", 1),
-                        new LifecycleStage("pre-conditioning", 2),
-                        new LifecycleStage("maintenance", 3),
-                        new LifecycleStage("conditioning", 4)));
-            }
+            List<LifecycleStage> missingStages = List.of(
+                    new LifecycleStage("brooding", 0),
+                    new LifecycleStage("ranging", 1),
+                    new LifecycleStage("pre-conditioning", 2),
+                    new LifecycleStage("maintenance", 3),
+                    new LifecycleStage("conditioning", 4)
+            ).stream().filter(stage -> stageRepository.findByNameIgnoreCase(stage.getName()).isEmpty()).toList();
+            if (!missingStages.isEmpty()) stageRepository.saveAll(missingStages);
 
             // Global default thresholds (farmId null). Provisional bands per SDD preface.
             seedThreshold(thresholdRepository, "BHI", 60.0, 100.0);

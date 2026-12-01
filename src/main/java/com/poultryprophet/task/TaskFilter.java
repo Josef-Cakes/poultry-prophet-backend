@@ -10,8 +10,17 @@ public record TaskFilter(
         TaskPriority priority,
         String sourceType,
         String assignmentScope,
-        String search
+        String search,
+        Kind kind
 ) {
+    public enum Kind { ALL, WORK, VACCINATION }
+
+    public TaskFilter(TaskView view, TaskDueBucket dueBucket, Long batchId, Boolean farmWide,
+                      Long assignedHandlerId, TaskPriority priority, String sourceType,
+                      String assignmentScope, String search) {
+        this(view, dueBucket, batchId, farmWide, assignedHandlerId, priority, sourceType, assignmentScope, search, Kind.ALL);
+    }
+
     public static TaskFilter defaults() {
         return new TaskFilter(TaskView.OPEN, TaskDueBucket.ALL, null, null, null, null, null, null, null);
     }
@@ -26,7 +35,8 @@ public record TaskFilter(
                 priority,
                 normalize(sourceType),
                 normalize(assignmentScope),
-                normalize(search)
+                normalize(search),
+                kind == null ? Kind.ALL : kind
         );
     }
 

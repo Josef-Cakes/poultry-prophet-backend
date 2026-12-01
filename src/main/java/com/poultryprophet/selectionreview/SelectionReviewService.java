@@ -280,9 +280,7 @@ public class SelectionReviewService {
                 .filter(value -> value.getMovementType() == InventoryMovementType.USAGE && value.getFarmInputLogId() != null)
                 .collect(java.util.stream.Collectors.toMap(InventoryMovement::getFarmInputLogId, value -> value, (first, ignored) -> first));
 
-        // Keep the shared service accessor here so existing report tests and callers retain the
-        // same stage fallback behavior. The report's age is still calculated from its as-of date.
-        BatchService.StageView stage = batchService.resolveStage(batch);
+        BatchService.StageView stage = batchService.resolveStage(batch, asOfDate);
         LocalDate latestEventDate = events.stream().map(BatchEvent::getEventDate).max(LocalDate::compareTo).orElse(null);
         SelectionReviewPayload.PopulationSummary population = populationSummary(batch, eventsThroughAsOf, asOfDate);
 

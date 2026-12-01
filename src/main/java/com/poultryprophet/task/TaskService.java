@@ -159,7 +159,7 @@ public class TaskService {
         requireFarm(farmId);
         TaskFilter filter = (requestedFilter == null ? TaskFilter.defaults() : requestedFilter.normalized());
         TaskFilter facetFilter = new TaskFilter(TaskView.ALL, TaskDueBucket.ALL, filter.batchId(), filter.farmWide(),
-                filter.assignedHandlerId(), filter.priority(), filter.sourceType(), filter.assignmentScope(), filter.search());
+                filter.assignedHandlerId(), filter.priority(), filter.sourceType(), filter.assignmentScope(), filter.search(), filter.kind());
         Specification<HandlerTask> base = specification(farmId, userId, manager, facetFilter, false);
         Specification<HandlerTask> open = base.and(statuses(TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.BLOCKED));
         Instant now = Instant.now(applicationClock);
@@ -252,6 +252,11 @@ public class TaskService {
             if (Boolean.TRUE.equals(filter.farmWide())) predicates.add(cb.isNull(root.get("batchId")));
             if (filter.priority() != null) predicates.add(cb.equal(root.get("priority"), filter.priority()));
             if (filter.sourceType() != null) predicates.add(cb.equal(cb.upper(root.get("sourceType")), filter.sourceType().toUpperCase()));
+            if (filter.kind() == TaskFilter.Kind.WORK) {
+                predicates.add(cb.or(cb.isNull(root.get("sourceType")), cb.notEqual(cb.upper(root.get("sourceType")), "VACCINATION_PLAN")));
+            } else if (filter.kind() == TaskFilter.Kind.VACCINATION) {
+                predicates.add(cb.equal(cb.upper(root.get("sourceType")), "VACCINATION_PLAN"));
+            }
             if (filter.assignmentScope() != null) predicates.add(cb.equal(root.get("assignmentScope"), filter.assignmentScope()));
             if (filter.search() != null) predicates.add(cb.like(cb.lower(root.get("title")), "%" + filter.search().toLowerCase() + "%"));
             if (includeViewAndDue) {
