@@ -47,6 +47,11 @@ ALTER TABLE batch
 -- Keep the database allow-list aligned with com.poultryprophet.event.EventType.
 -- The older constraint rejected supported population-event choices (for example,
 -- ACCIDENTAL_DEATH) after the application had already accepted them.
+ALTER TABLE batch_event
+    ADD COLUMN IF NOT EXISTS death_cause_revision integer NOT NULL DEFAULT 0,
+    ADD COLUMN IF NOT EXISTS original_death_type varchar(255),
+    ADD COLUMN IF NOT EXISTS original_death_title varchar(255);
+
 ALTER TABLE batch_event DROP CONSTRAINT IF EXISTS batch_event_event_type_check;
 ALTER TABLE batch_event
     ADD CONSTRAINT batch_event_event_type_check
@@ -54,6 +59,9 @@ ALTER TABLE batch_event
         'MORTALITY',
         'HEALTH_DEATH',
         'ACCIDENTAL_DEATH',
+        'DEATH_UNDER_INVESTIGATION',
+        'DEATH_SUSPECTED_PREDATION',
+        'DEATH_CONFIRMED_PREDATION',
         'SUSPECTED_PREDATION',
         'CONFIRMED_PREDATION',
         'MISSING',

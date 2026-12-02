@@ -2,19 +2,24 @@ package com.poultryprophet.event;
 
 import com.poultryprophet.batch.Batch;
 import com.poultryprophet.batch.BatchService;
+import com.poultryprophet.common.BadRequestException;
 import com.poultryprophet.common.ConflictException;
 import com.poultryprophet.common.DateValidationService;
+import com.poultryprophet.common.NotFoundException;
 import com.poultryprophet.common.QueryLimits;
 import com.poultryprophet.event.dto.BatchEventResponse;
 import com.poultryprophet.event.dto.BatchEventReportResponse;
 import com.poultryprophet.event.dto.CreateBatchEventRequest;
+import com.poultryprophet.event.dto.UpdateDeathCauseRequest;
 import com.poultryprophet.finance.FinanceService;
+import com.poultryprophet.user.Role;
 import com.poultryprophet.user.User;
 import com.poultryprophet.user.UserRepository;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -126,6 +131,33 @@ public class BatchEventService {
         String handlerName = userRepository.findById(handlerId)
                 .map(User::getFullName).orElse("Unknown");
         return BatchEventResponse.from(saved, handlerName);
+    }
+
+    @Transactional
+    public BatchEventResponse updateDeathCause(Long batchId, Long eventId, Long farmId, Long userId, Role role,
+                                               UpdateDeathCauseRequest request) {
+        Batch batch = batchService.requireBatchForUpdate(batchId, farmId);
+        batchService.ensureWritable(batch);
+        BatchEvent event = eventRepository.findById(eventId)
+                .filter(value -> batchId.equals(value.getBatchId()))
+                .orElseThrow(() -> new NotFoundException("Batch event not found."));
+        if (role != Role.MANAGER && !userId.equals(event.getHandlerId())) {
+            throw new AccessDeniedException("Only the reporter or a farm manager can update this cause.");
+        }
+        EventType previous = event.getEventType();
+        if (!previous.isEditableDeath() || !request.eventType().isEditableDeath()) {
+            throw new BadRequestException("Choose a cause for an existing death record.");
+        }
+        if (request.expectedRevision() != event.getDeathCauseRevision()) {
+            throw new ConflictException("The cause has changed. Refresh the record before updating it.");
+        }
+        if (request.eventType() != previous) {
+            event.changeDeathCause(request.eventType());
+            eventRepository.saveAndFlush(event);
+            mortalityAccountingService.onDeathCauseChanged(event, previous);
+        }
+        String name = userRepository.findById(event.getHandlerId()).map(User::getFullName).orElse("Unknown");
+        return BatchEventResponse.from(event, name, batch.getCurrentPopulation());
     }
 
     @Transactional(readOnly = true)

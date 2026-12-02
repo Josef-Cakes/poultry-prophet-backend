@@ -33,9 +33,12 @@ class BackgroundSyncCommandServiceTest {
         when(tokens.requireActiveBackgroundOwner("cookie", 7L, 12L)).thenReturn(user);
         when(sync.applyOne(op, 12L, 7L, Role.HANDLER)).thenReturn(SyncOperationResult.applied(op.operationId(), 55L));
         var service = new BackgroundSyncCommandService(tokens, sync, manager);
-        assertThat(service.execute("cookie", 7L, 12L, op).status()).isEqualTo("APPLIED");
-        verify(manager).commit(any());
-        verify(sync).applyOne(op, 12L, 7L, Role.HANDLER);
+        var result = service.execute("cookie", 7L, 12L, op);
+        assertThat(result.status()).isEqualTo("APPLIED");
+        var order = inOrder(sync, manager);
+        order.verify(sync).applyOne(op, 12L, 7L, Role.HANDLER);
+        order.verify(manager).commit(any());
+        order.verify(sync).recordHistory(op, 12L, 7L, result);
     }
 
     @Test
@@ -62,8 +65,11 @@ class BackgroundSyncCommandServiceTest {
         when(tokens.requireActiveBackgroundOwner("cookie", 7L, 12L)).thenReturn(user);
         when(sync.applyOne(op, 12L, 7L, Role.HANDLER)).thenThrow(new ConflictException("Review this"));
         var service = new BackgroundSyncCommandService(tokens, sync, manager);
-        assertThat(service.execute("cookie", 7L, 12L, op).status()).isEqualTo("CONFLICT");
-        verify(manager).rollback(any());
+        var result = service.execute("cookie", 7L, 12L, op);
+        assertThat(result.status()).isEqualTo("CONFLICT");
+        var order = inOrder(manager, sync);
+        order.verify(manager).rollback(any());
+        order.verify(sync).recordHistory(op, 12L, 7L, result);
     }
 
     private static SyncOperationRequest operation() {

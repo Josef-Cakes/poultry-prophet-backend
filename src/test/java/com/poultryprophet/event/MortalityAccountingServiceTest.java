@@ -7,6 +7,15 @@ import com.poultryprophet.common.BadRequestException;
 import com.poultryprophet.common.ConflictException;
 import com.poultryprophet.common.DateValidationService;
 import com.poultryprophet.event.dto.CreateBatchEventRequest;
+import com.poultryprophet.event.dto.UpdateDeathCauseRequest;
+import com.poultryprophet.common.NotFoundException;
+import com.poultryprophet.finance.FinanceService;
+import com.poultryprophet.record.DailyRecord;
+import com.poultryprophet.user.Role;
+import com.poultryprophet.user.UserRepository;
+import org.springframework.security.access.AccessDeniedException;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import com.poultryprophet.population.PopulationProjectionService;
 import com.poultryprophet.record.DailyRecordRepository;
 import com.poultryprophet.sexcomposition.SexCompositionProjectionService;
@@ -232,6 +241,95 @@ class MortalityAccountingServiceTest {
         assertThat(result.event().getAffectedCount()).isEqualTo(3);
         verify(batchRepository).save(batch);
         verify(publisher).publishEvent(any(MortalityRecordedEvent.class));
+    }
+
+    @Test
+    void investigatingAndReclassifyingThreeDeathsDeductsOnceEvenWhenTheOriginalSubmissionIsRetried() {
+        LocalDate date = LocalDate.now(ZoneId.of("Asia/Manila")).minusDays(1);
+        Batch batch = batch(55);
+        when(dateValidation.resolve(date)).thenReturn(date);
+        when(batchService.requireBatchForUpdate(10L, 7L)).thenReturn(batch);
+        when(eventRepository.save(any(BatchEvent.class))).thenAnswer(invocation -> {
+            BatchEvent event = invocation.getArgument(0);
+            event.setId(97L);
+            return event;
+        });
+        var original = new CreateBatchEventRequest(date, EventType.DEATH_UNDER_INVESTIGATION,
+                "Found dead near the gate", null, 3, "Fence was open", null, UUID.randomUUID(), null);
+        BatchEvent saved = service.record(10L, 7L, 21L, original).event();
+        when(eventRepository.findById(97L)).thenReturn(Optional.of(saved));
+        var events = new BatchEventService(eventRepository, batchService, service, mock(UserRepository.class),
+                dateValidation, mock(FinanceService.class));
+
+        var suspected = events.updateDeathCause(10L, 97L, 7L, 21L, Role.HANDLER,
+                new UpdateDeathCauseRequest(EventType.DEATH_SUSPECTED_PREDATION, 0, UUID.randomUUID()));
+        assertThat(suspected.deathCauseRevision()).isEqualTo(1);
+        assertThat(suspected.eventType().isDeathEvent()).isTrue();
+        var confirmed = events.updateDeathCause(10L, 97L, 7L, 41L, Role.MANAGER,
+                new UpdateDeathCauseRequest(EventType.DEATH_CONFIRMED_PREDATION, 1, UUID.randomUUID()));
+        assertThat(confirmed.deathCauseRevision()).isEqualTo(2);
+        assertThat(confirmed.id()).isEqualTo(suspected.id());
+        assertThat(confirmed.affectedCount()).isEqualTo(3);
+        assertThat(confirmed.populationDelta()).isEqualTo(-3);
+        assertThat(confirmed.populationAfter()).isEqualTo(52);
+        assertThat(confirmed.details()).isEqualTo("Fence was open");
+        assertThat(saved.reportedTitle()).isEqualTo("Found dead near the gate");
+        assertThat(saved.reportedType()).isEqualTo(EventType.DEATH_UNDER_INVESTIGATION);
+
+        var stale = new UpdateDeathCauseRequest(EventType.ACCIDENTAL_DEATH, 1, UUID.randomUUID());
+        assertThatThrownBy(() -> events.updateDeathCause(10L, 97L, 7L, 21L, Role.HANDLER, stale))
+                .isInstanceOf(ConflictException.class);
+        when(eventRepository.findByOperationId(original.operationId())).thenReturn(Optional.of(saved));
+        assertThat(service.record(10L, 7L, 21L, original).remainingPopulation()).isEqualTo(52);
+        assertThat(batch.getCurrentPopulation()).isEqualTo(52);
+        verify(batchRepository).save(batch);
+        verify(eventRepository).save(saved);
+        verify(eventRepository, times(2)).saveAndFlush(saved);
+        verify(publisher).publishEvent(any(MortalityRecordedEvent.class));
+        verifyNoInteractions(recordRepository);
+    }
+
+    @Test
+    void causeUpdatesRespectBatchReporterAndExistingDeathScope() {
+        Batch batch = batch(52);
+        when(batchService.requireBatchForUpdate(10L, 7L)).thenReturn(batch);
+        var events = new BatchEventService(eventRepository, batchService, service, mock(UserRepository.class),
+                dateValidation, mock(FinanceService.class));
+        BatchEvent event = new BatchEvent();
+        event.setBatchId(11L);
+        event.setHandlerId(21L);
+        event.setEventType(EventType.DEATH_UNDER_INVESTIGATION);
+        when(eventRepository.findById(97L)).thenReturn(Optional.of(event));
+        var request = new UpdateDeathCauseRequest(EventType.ACCIDENTAL_DEATH, 0, UUID.randomUUID());
+        assertThatThrownBy(() -> events.updateDeathCause(10L, 97L, 7L, 41L, Role.MANAGER, request))
+                .isInstanceOf(NotFoundException.class);
+        event.setBatchId(10L);
+        assertThatThrownBy(() -> events.updateDeathCause(10L, 97L, 7L, 22L, Role.HANDLER, request))
+                .isInstanceOf(AccessDeniedException.class);
+        event.setEventType(EventType.SUSPECTED_PREDATION);
+        assertThatThrownBy(() -> events.updateDeathCause(10L, 97L, 7L, 21L, Role.HANDLER, request))
+                .isInstanceOf(BadRequestException.class);
+        assertThat(event.getDeathCauseRevision()).isZero();
+        verify(eventRepository, never()).saveAndFlush(any());
+        verifyNoInteractions(batchRepository, publisher);
+    }
+
+    @Test
+    void reclassifyingHealthDeathRecomputesDailyHealthTotalOnly() {
+        LocalDate date = LocalDate.now().minusDays(1);
+        var event = new BatchEvent();
+        event.setBatchId(10L);
+        event.setEventDate(date);
+        event.setEventType(EventType.DEATH_CONFIRMED_PREDATION);
+        var daily = new DailyRecord();
+        daily.setMortalityCount(5);
+        when(eventRepository.sumAffectedCountByBatchIdAndEventDateAndEventType(10L, date, EventType.HEALTH_DEATH)).thenReturn(2L);
+        when(recordRepository.findByBatchIdAndRecordDate(10L, date)).thenReturn(Optional.of(daily));
+        when(recordRepository.save(daily)).thenReturn(daily);
+        service.onDeathCauseChanged(event, EventType.HEALTH_DEATH);
+        assertThat(daily.getMortalityCount()).isEqualTo(2);
+        verify(recordRepository).save(daily);
+        verifyNoInteractions(batchRepository);
     }
 
     @Test

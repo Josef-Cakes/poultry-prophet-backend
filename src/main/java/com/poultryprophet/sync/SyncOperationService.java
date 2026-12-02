@@ -197,7 +197,7 @@ public class SyncOperationService {
         return new SyncOperationsResponse(request.operations().size(), applied, conflicts, rejected, retryable, results);
     }
 
-    private void recordHistory(SyncOperationRequest operation, Long farmId, Long userId, SyncOperationResult result) {
+    void recordHistory(SyncOperationRequest operation, Long farmId, Long userId, SyncOperationResult result) {
         if (syncHistory != null) syncHistory.record(operation, farmId, userId, result);
     }
 

@@ -17,11 +17,14 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.OneToOne;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.time.LocalDate;
 
+// A cause correction and an acknowledgement may be saved by different users at once.
 @Entity
+@DynamicUpdate
 @Table(name = "alert", indexes = {
         @Index(name = "idx_alert_batch_created", columnList = "batch_id, created_at"),
         @Index(name = "idx_alert_severity_ack", columnList = "severity, acknowledged_at"),

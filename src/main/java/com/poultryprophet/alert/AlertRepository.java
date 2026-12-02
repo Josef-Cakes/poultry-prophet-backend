@@ -11,6 +11,8 @@ public interface AlertRepository extends JpaRepository<Alert, Long>, JpaSpecific
 
     boolean existsByBatchIdAndIndicatorTypeAndAcknowledgedAtIsNull(Long batchId, String indicatorType);
 
+    java.util.Optional<Alert> findBySourceEvent_Id(Long sourceEventId);
+
     boolean existsBySourceEvent_Id(Long sourceEventId);
 
     List<Alert> findByBatchIdAndAcknowledgedAtIsNullOrderByCreatedAtDesc(Long batchId);

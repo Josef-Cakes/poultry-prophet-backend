@@ -9,6 +9,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import com.poultryprophet.event.dto.UpdateDeathCauseRequest;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -40,6 +42,16 @@ public class BatchEventController {
                 ? eventService.create(batchId, principal.getFarmId(), principal.getId(), req)
                 : commands.event(batchId, principal.getFarmId(), principal.getId(), req, null).response();
         return ResponseEntity.status(HttpStatus.CREATED).body(response.forRole(principal.getUser().getRole()));
+    }
+
+    @PutMapping("/{eventId}/death-cause")
+    public BatchEventResponse updateDeathCause(
+            @PathVariable Long batchId, @PathVariable Long eventId,
+            @Valid @RequestBody UpdateDeathCauseRequest request,
+            @AuthenticationPrincipal CustomUserDetails principal) {
+        var role = principal.getUser().getRole();
+        return commands.updateDeathCause(batchId, eventId, principal.getFarmId(), principal.getId(), role, request)
+                .response().forRole(role);
     }
 
     @GetMapping

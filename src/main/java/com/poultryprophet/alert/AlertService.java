@@ -13,6 +13,7 @@ import com.poultryprophet.common.NotFoundException;
 import com.poultryprophet.common.PageResponse;
 import com.poultryprophet.common.QueryLimits;
 import com.poultryprophet.event.BatchEvent;
+import com.poultryprophet.event.DeathCauseChangedEvent;
 import com.poultryprophet.event.BatchEventRepository;
 import com.poultryprophet.event.EventType;
 import com.poultryprophet.event.MortalityRecordedEvent;
@@ -138,7 +139,7 @@ public class AlertService {
     public void backfillMissingDeathAlerts() {
         int repaired = 0;
         for (BatchEvent source : batchEventRepository.findDeathEventsMissingAlerts(
-                List.of(EventType.HEALTH_DEATH, EventType.ACCIDENTAL_DEATH))) {
+                java.util.Arrays.stream(EventType.values()).filter(EventType::isEditableDeath).toList())) {
             if (alertRepository.existsBySourceEvent_Id(source.getId())) {
                 continue;
             }
@@ -158,6 +159,28 @@ public class AlertService {
         }
     }
 
+    @EventListener
+    @Transactional
+    public void onDeathCauseChanged(DeathCauseChangedEvent event) {
+        alertRepository.findBySourceEvent_Id(event.eventId()).ifPresent(alert -> {
+            alert.setCause(event.title());
+            alert.setIndicatorType(event.cause().name());
+            alert.setMessage(deathMessage(alert.getHandlerName(), alert.getBatchName(),
+                    alert.getOccurrenceDate(), event.cause(), alert.getDeathCount(), event.title()));
+        });
+    }
+
+    private String deathMessage(String handler, String batch, java.time.LocalDate date, EventType type,
+                                int count, String cause) {
+        String label = switch (type) {
+            case ACCIDENTAL_DEATH -> "accidental ";
+            case HEALTH_DEATH -> "health-related ";
+            default -> "";
+        };
+        return String.format("%s logged %d %s%s in %s on %s. Cause: %s.",
+                handler, count, label, count == 1 ? "death" : "deaths", batch, date, cause);
+    }
+
     private void createDeathAlert(MortalityRecordedEvent event, boolean publishRealtime) {
         if (alertRepository.existsBySourceEvent_Id(event.eventId())) {
             return;
@@ -169,19 +192,12 @@ public class AlertService {
                 .map(user -> user.getFullName()).orElse("Unknown handler");
         String cause = event.cause() == null || event.cause().isBlank()
                 ? "Unknown" : event.cause();
-        String deaths = event.affectedCount() == 1 ? "death" : "deaths";
-        String typeLabel = event.eventType() == EventType.ACCIDENTAL_DEATH
-                ? "accidental" : "health-related";
-        String message = String.format("%s logged %d %s in %s on %s. Cause: %s.",
-                handlerName, event.affectedCount(), typeLabel + " " + deaths, batchName,
-                event.eventDate(), cause);
-
         Alert alert = new Alert();
         alert.setBatch(batch);
         alert.setSourceEvent(batchEventRepository.getReferenceById(event.eventId()));
         alert.setIndicatorType(event.eventType().name());
         alert.setSeverity(event.remainingPopulation() == 0 ? Severity.CRITICAL : Severity.WARNING);
-        alert.setMessage(message);
+        alert.setMessage(deathMessage(handlerName, batchName, event.eventDate(), event.eventType(), event.affectedCount(), cause));
         alert.setBatchName(batchName);
         alert.setHandlerName(handlerName);
         alert.setDeathCount(event.affectedCount());

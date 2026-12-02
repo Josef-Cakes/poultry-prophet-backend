@@ -40,6 +40,32 @@ public class BatchEvent {
     @Column(name = "event_type", nullable = false)
     private EventType eventType;
 
+    @Column(name = "death_cause_revision", nullable = false, columnDefinition = "integer default 0")
+    private int deathCauseRevision;
+
+    // Preserve the original report for audit and for retries of legacy offline submissions.
+    @Enumerated(EnumType.STRING)
+    @Column(name = "original_death_type")
+    private EventType originalDeathType;
+
+    @Column(name = "original_death_title")
+    private String originalDeathTitle;
+
+    public int getDeathCauseRevision() { return deathCauseRevision; }
+
+    EventType reportedType() { return deathCauseRevision == 0 ? eventType : originalDeathType; }
+    String reportedTitle() { return deathCauseRevision == 0 ? title : originalDeathTitle; }
+
+    void changeDeathCause(EventType cause) {
+        if (deathCauseRevision == 0) {
+            originalDeathType = eventType;
+            originalDeathTitle = title;
+        }
+        eventType = cause;
+        title = cause.deathCauseTitle();
+        deathCauseRevision++;
+    }
+
     /** Contextual severity / category label: e.g. "MINOR", "VACCINATION", "HIGH". */
     @Column(name = "severity_label")
     private String severityLabel;

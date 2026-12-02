@@ -27,10 +27,10 @@ discrepancies.
 ## Reviewed track and version 15
 
 Flyway dependencies are installed, but its configured location is only
-`classpath:db/reviewed-migration`, which contains V26–V37: credential versions, daily receipts, report-linked
+`classpath:db/reviewed-migration`, which contains V26–V38: credential versions, daily receipts, report-linked
 selection sessions, derby dates, transfer population safeguards, unique open review
 follow-ups, shared command receipts, backend-only application table access, expense-correction
-links, task-removal metadata, and nullable optional measurements. Each target's actual migration
+links, task-removal metadata, nullable optional measurements, sync history, and death-cause revisions. Each target's actual migration
 history and schema must be checked; the files' presence does not establish their deployment.
 `baseline-on-migrate` is false,
 `baseline-version` is 25, validation is enabled, and clean is disabled. Flyway is disabled
@@ -187,3 +187,12 @@ Do not revert to an older write path that ignores receipts. If recovery requires
 restoration, pause all writers and restore into a separate database first; reconcile
 post-backup writes before any cutover. Retain the private schema/ACL dump so grant
 changes can be reviewed exactly; never regrant anonymous application access as a shortcut.
+
+### V38 death cause updates
+
+V38 extends the existing batch event type constraint to accept confirmed deaths under
+investigation, with suspected predation, or with confirmed predation. Existing events
+start at revision zero. The first cause change preserves the original report type and
+title. Later changes use the existing command receipt table to retain the editor, revision,
+and result. Apply this migration before starting a backend that maps the new columns.
+Both the migration and cause amendments preserve the existing population deltas.

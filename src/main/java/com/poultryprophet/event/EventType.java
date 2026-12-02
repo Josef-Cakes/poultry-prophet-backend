@@ -6,6 +6,9 @@ public enum EventType {
     MORTALITY(-1, false, true, true),
     HEALTH_DEATH(-1, true, true, true),
     ACCIDENTAL_DEATH(-1, false, true, true),
+    DEATH_UNDER_INVESTIGATION(-1, false, true, true),
+    DEATH_SUSPECTED_PREDATION(-1, false, true, true),
+    DEATH_CONFIRMED_PREDATION(-1, false, true, true),
     SUSPECTED_PREDATION(-1, false, true),
     CONFIRMED_PREDATION(-1, false, true),
     MISSING(-1, false, true),
@@ -46,6 +49,21 @@ public enum EventType {
     /** True for population events that represent a bird death, including accidental deaths. */
     public boolean isDeathEvent() {
         return deathEvent;
+    }
+
+    public String deathCauseTitle() {
+        return switch (this) {
+            case HEALTH_DEATH -> "Health-related death";
+            case ACCIDENTAL_DEATH -> "Accidental death";
+            case DEATH_UNDER_INVESTIGATION -> "Found dead — cause under investigation";
+            case DEATH_SUSPECTED_PREDATION -> "Found dead — suspected predation";
+            case DEATH_CONFIRMED_PREDATION -> "Found dead — confirmed predation";
+            default -> throw new IllegalArgumentException("An editable death cause is required");
+        };
+    }
+
+    public boolean isEditableDeath() {
+        return isDeathEvent() && this != MORTALITY;
     }
 
     public boolean isPopulationLedgerEvent() {

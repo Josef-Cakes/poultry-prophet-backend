@@ -54,6 +54,15 @@ public class RemainingCommandService {
             return events.create(batch,farm,user,effective);
         },BatchEventResponse::id);
     }
+    public Result<BatchEventResponse> updateDeathCause(Long batchId, Long eventId, Long farmId, Long userId,
+                                                       com.poultryprophet.user.Role role, UpdateDeathCauseRequest request) {
+        ObjectNode payload = mapper.valueToTree(request);
+        payload.put("batchId", batchId.longValue());
+        return execute(request.operationId(), farmId, userId, "DEATH_CAUSE_UPDATE", "BATCH_EVENT", eventId, payload,
+                BatchEventResponse.class, () -> events.updateDeathCause(batchId, eventId, farmId, userId, role, request),
+                BatchEventResponse::id);
+    }
+
     public Result<com.poultryprophet.input.dto.FarmInputLogResponse> input(Long farm,Long user,com.poultryprophet.user.Role role,
             com.poultryprophet.input.dto.CreateFarmInputRequest request,Instant envelopeTime) {
         ObjectNode payload=mapper.valueToTree(request);

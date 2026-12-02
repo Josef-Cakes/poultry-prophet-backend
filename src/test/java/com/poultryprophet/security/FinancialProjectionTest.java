@@ -29,7 +29,7 @@ class FinancialProjectionTest {
                 new BigDecimal("30.50"), new BigDecimal("30.50"), "VALUED", null, null);
         var event = new BatchEventResponse(1L, 3L, 4L, "Handler", null, null, null, null,
                 1, "sale", null, null, null, null, -1, 9, 9, null, null, null, null,
-                null, new BigDecimal("100.00"), "PHP", "Buyer", "Reference");
+                null, new BigDecimal("100.00"), "PHP", "Buyer", "Reference", 0);
 
         var handlerProduct = json.valueToTree(product.forRole(Role.HANDLER));
         var handlerInput = json.valueToTree(input.forRole(Role.HANDLER));

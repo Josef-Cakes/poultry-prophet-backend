@@ -35,14 +35,15 @@ public record BatchEventResponse(
         BigDecimal saleAmount,
         String saleCurrency,
         String saleBuyer,
-        String saleReference
+        String saleReference,
+        int deathCauseRevision
 ) {
     public BatchEventResponse forRole(com.poultryprophet.user.Role role) {
         if (role == com.poultryprophet.user.Role.MANAGER) return this;
         return new BatchEventResponse(id, batchId, handlerId, handlerName, eventDate, eventType, severityLabel,
                 concernLevel, affectedCount, title, details, tags, createdAt, operationId, populationDelta,
                 populationAfter, remainingPopulation, salePurpose, maleDelta, femaleDelta, unclassifiedDelta,
-                occurredAt, null, null, null, null);
+                occurredAt, null, null, null, null, deathCauseRevision);
     }
     public static BatchEventResponse from(BatchEvent e, String handlerName) {
         return from(e, handlerName, null);
@@ -57,7 +58,7 @@ public record BatchEventResponse(
                 e.getTags(), e.getCreatedAt(), e.getOperationId(), e.getPopulationDelta(),
                 e.getPopulationAfter(), remainingPopulation, e.getSalePurpose(),
                 e.getMaleDelta(), e.getFemaleDelta(), e.getUnclassifiedDelta(), e.getOccurredAt(),
-                e.getSaleAmount(), e.getSaleCurrency(), e.getSaleBuyer(), e.getSaleReference());
+                e.getSaleAmount(), e.getSaleCurrency(), e.getSaleBuyer(), e.getSaleReference(), e.getDeathCauseRevision());
     }
 
     private static String normalizeConcern(String value) {

@@ -94,7 +94,7 @@ public class MortalityAccountingService {
                     validateDeathObservation(request);
                 }
                 if (!batchId.equals(existing.getBatchId())
-                        || (existing.getEventType() != null && existing.getEventType() != type)
+                        || (existing.reportedType() != null && existing.reportedType() != type)
                         || (existing.getEventDate() != null && !java.util.Objects.equals(existing.getEventDate(), date))
                         || existing.getAffectedCount() != request.affectedCount()
                         || !java.util.Objects.equals(existing.getSeverityLabel(), request.severityLabel())
@@ -104,7 +104,7 @@ public class MortalityAccountingService {
                         || !java.util.Objects.equals(existing.getUnclassifiedDelta(), unclassifiedDelta(request))
                         || !java.util.Objects.equals(existing.getOccurredAt(), request.occurredAt())
                         || !sameSale(existing, request.saleDetails())
-                        || (existing.getTitle() != null && !java.util.Objects.equals(existing.getTitle(), request.title()))
+                        || (existing.reportedTitle() != null && !java.util.Objects.equals(existing.reportedTitle(), request.title()))
                         || ((request.deathObservation() != null || existing.getDetails() != null)
                             && !java.util.Objects.equals(existing.getDetails(), request.details()))
                         || (existing.getTags() != null && !java.util.Objects.equals(existing.getTags(), request.tags()))) {
@@ -265,6 +265,14 @@ public class MortalityAccountingService {
                     event.getEventType(), event.getAffectedCount(), remainingPopulation, event.getTitle()));
         }
         return new MortalityAccountingResult(saved, remainingPopulation);
+    }
+
+    void onDeathCauseChanged(BatchEvent event, EventType previousType) {
+        if (event.getEventType().isHealthMortality() != previousType.isHealthMortality()) {
+            syncDailyRecord(event.getEventDate(), event.getBatchId(),
+                    healthDeathsForDate(event.getBatchId(), event.getEventDate()));
+        }
+        publisher.publishEvent(new DeathCauseChangedEvent(event.getId(), event.getEventType(), event.getTitle()));
     }
 
     private void syncDailyRecord(LocalDate date, Long batchId, int totalMortality) {

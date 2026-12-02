@@ -420,6 +420,9 @@ public class SelectionReviewService {
         Map<String, Long> categories = new LinkedHashMap<>();
         categories.put("healthRelatedDeaths", 0L);
         categories.put("accidentalDeaths", 0L);
+        categories.put("deathsUnderInvestigation", 0L);
+        categories.put("suspectedPredatorDeaths", 0L);
+        categories.put("confirmedPredatorDeaths", 0L);
         categories.put("predation", 0L);
         categories.put("missing", 0L);
         categories.put("returned", 0L);
@@ -437,6 +440,9 @@ public class SelectionReviewService {
             String key = event.getEventType() == null ? null : switch (event.getEventType()) {
                 case HEALTH_DEATH -> "healthRelatedDeaths";
                 case ACCIDENTAL_DEATH -> "accidentalDeaths";
+                case DEATH_UNDER_INVESTIGATION -> "deathsUnderInvestigation";
+                case DEATH_SUSPECTED_PREDATION -> "suspectedPredatorDeaths";
+                case DEATH_CONFIRMED_PREDATION -> "confirmedPredatorDeaths";
                 case SUSPECTED_PREDATION, CONFIRMED_PREDATION -> "predation";
                 case MISSING -> "missing";
                 case FOUND_RETURNED -> "returned";
@@ -467,7 +473,8 @@ public class SelectionReviewService {
 
         long healthDeaths = categories.get("healthRelatedDeaths");
         long accidentalDeaths = categories.get("accidentalDeaths");
-        long totalDeaths = healthDeaths + accidentalDeaths;
+        long totalDeaths = healthDeaths + accidentalDeaths + categories.get("deathsUnderInvestigation")
+                + categories.get("suspectedPredatorDeaths") + categories.get("confirmedPredatorDeaths");
         Double rate = reconciliationRequired || batch.getInitialPopulation() == 0 || healthDeaths > batch.getInitialPopulation() ? null
                 : round(healthDeaths * 100.0 / batch.getInitialPopulation(), 2);
         return new SelectionReviewPayload.PopulationSummary(
@@ -750,9 +757,7 @@ public class SelectionReviewService {
             }
             document.add(new Paragraph("Health-related deaths: " + payload.population().healthRelatedDeaths()
                     + " (" + (payload.population().healthRelatedLossPercentage() == null ? "rate unavailable" : payload.population().healthRelatedLossPercentage() + "% of start") + ")"));
-            document.add(new Paragraph("Total deaths: " + payload.population().totalDeaths()
-                    + " (health-related: " + payload.population().healthRelatedDeaths()
-                    + ", accidental: " + payload.population().accidentalDeaths() + ")"));
+            document.add(new Paragraph("Total deaths: " + payload.population().totalDeaths()));
             document.add(new Paragraph("Health events: " + payload.healthEvents().size() + " | Products used: " + payload.productUse().size()));
             document.add(new Paragraph("\nPopulation changes"));
             payload.population().categoryCounts().forEach((key, value) -> {

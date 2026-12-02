@@ -28,8 +28,9 @@ public class BackgroundSyncCommandService {
     }
 
     public SyncOperationResult execute(String credential, Long expectedUser, Long expectedFarm, SyncOperationRequest operation) {
+        SyncOperationResult result;
         try {
-            return Objects.requireNonNull(transaction.execute(status -> {
+            result = Objects.requireNonNull(transaction.execute(status -> {
                 User user;
                 try {
                     user = tokens.requireActiveBackgroundOwner(credential, expectedUser, expectedFarm);
@@ -39,11 +40,14 @@ public class BackgroundSyncCommandService {
                 return sync.applyOne(operation, expectedFarm, expectedUser, user.getRole());
             }));
         } catch (CommandReceiptsUnavailableException ex) {
-            return SyncOperationResult.retryable(operation.operationId(), ex.getMessage());
+            result = SyncOperationResult.retryable(operation.operationId(), ex.getMessage());
         } catch (ConflictException ex) {
-            return SyncOperationResult.conflict(operation.operationId(), ex.getMessage());
+            result = SyncOperationResult.conflict(operation.operationId(), ex.getMessage());
         } catch (BadRequestException | NotFoundException ex) {
-            return SyncOperationResult.rejected(operation.operationId(), ex.getMessage());
+            result = SyncOperationResult.rejected(operation.operationId(), ex.getMessage());
         }
+        // Publish the outcome only once the authenticated transaction has finished.
+        sync.recordHistory(operation, expectedFarm, expectedUser, result);
+        return result;
     }
 }

@@ -214,6 +214,9 @@ class SelectionReviewServiceTest {
         when(eventRepository.findByBatchIdAndEventDateBetweenOrderByEventDateAscCreatedAtAsc(
                 7L, LocalDate.of(2026, 9, 1), LocalDate.of(2026, 9, 20)))
                 .thenReturn(List.of(healthDeath,
+                        event(EventType.DEATH_UNDER_INVESTIGATION, 3, -3),
+                        event(EventType.DEATH_CONFIRMED_PREDATION, 2, -2),
+                        event(EventType.DEATH_SUSPECTED_PREDATION, 1, -1),
                         event(EventType.CONFIRMED_PREDATION, 3, -3),
                         event(EventType.MISSING, 1, -1),
                         event(EventType.FOUND_RETURNED, 1, 1),
@@ -235,18 +238,20 @@ class SelectionReviewServiceTest {
 
         assertThat(payload.population().healthRelatedDeaths()).isEqualTo(2);
         assertThat(payload.batch().ageDays()).isEqualTo(19);
-        assertThat(payload.population().totalDeaths()).isEqualTo(2);
+        assertThat(payload.population().totalDeaths()).isEqualTo(8);
+        assertThat(payload.population().categoryCounts()).containsEntry("deathsUnderInvestigation", 3L)
+                .containsEntry("confirmedPredatorDeaths", 2L).containsEntry("suspectedPredatorDeaths", 1L);
         assertThat(payload.population().predation()).isEqualTo(3);
         assertThat(payload.population().missing()).isEqualTo(1);
         assertThat(payload.population().returned()).isEqualTo(1);
         assertThat(payload.population().legacyMortalityRecords()).isEqualTo(4);
-        assertThat(payload.population().currentPopulation()).isEqualTo(91);
+        assertThat(payload.population().currentPopulation()).isEqualTo(85);
         assertThat(payload.population().reconciliationRequired()).isFalse();
         assertThat(payload.healthEvents()).hasSize(1);
         assertThat(payload.healthEvents().getFirst().occurredAt()).isEqualTo(observedAt);
         assertThat(payload.finance()).isNull();
         assertThat(payload.dataAvailability()).anyMatch(value -> value.section().equals("Population events")
-                && value.recordCount() == 5);
+                && value.recordCount() == 8);
     }
 
     @Test

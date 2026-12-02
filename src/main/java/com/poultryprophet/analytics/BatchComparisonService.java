@@ -146,6 +146,9 @@ public class BatchComparisonService {
         return switch (type) {
             case HEALTH_DEATH -> "healthRelatedDeaths";
             case ACCIDENTAL_DEATH -> "accidentalDeaths";
+            case DEATH_UNDER_INVESTIGATION -> "deathsUnderInvestigation";
+            case DEATH_SUSPECTED_PREDATION -> "suspectedPredatorDeaths";
+            case DEATH_CONFIRMED_PREDATION -> "confirmedPredatorDeaths";
             case SUSPECTED_PREDATION, CONFIRMED_PREDATION -> "predation";
             case MISSING -> "missing";
             case FOUND_RETURNED -> "returned";

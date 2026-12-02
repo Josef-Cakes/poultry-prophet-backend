@@ -30,6 +30,7 @@ import java.util.Optional;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -101,6 +102,24 @@ class AlertServiceTest {
         assertThat(alert.getSeverity()).isEqualTo(Severity.WARNING);
         assertThat(alert.getMessage()).contains("10 accidental deaths");
         verify(realtime).publishAlertCreated(alert);
+    }
+
+    @Test
+    void correctedCauseUpdatesTheOriginalAlertAndKeepsAcknowledgement() {
+        Alert alert = new Alert();
+        alert.setBatchName("September flock");
+        alert.setHandlerName("Pedro Santos");
+        alert.setDeathCount(3);
+        alert.setOccurrenceDate(LocalDate.of(2026, 9, 12));
+        var acknowledged = java.time.Instant.parse("2026-09-12T10:00:00Z");
+        alert.setAcknowledgedAt(acknowledged);
+        when(alertRepository.findBySourceEvent_Id(99L)).thenReturn(Optional.of(alert));
+        var type = EventType.DEATH_CONFIRMED_PREDATION;
+        service.onDeathCauseChanged(new com.poultryprophet.event.DeathCauseChangedEvent(99L, type, type.deathCauseTitle()));
+        assertThat(alert.getIndicatorType()).isEqualTo(type.name());
+        assertThat(alert.getMessage()).contains("3 deaths", "confirmed predation").doesNotContain("health-related");
+        assertThat(alert.getAcknowledgedAt()).isEqualTo(acknowledged);
+        verify(alertRepository, never()).save(any());
     }
 
     @Test
